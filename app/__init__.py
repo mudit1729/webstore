@@ -35,6 +35,7 @@ def create_app(config_name=None):
 
     # Import models so Alembic sees them
     from app.models import Product, VariantOption, Image, Settings, AuditLog  # noqa: F401
+    from app.models import McpOAuthClient, McpOAuthCode, McpOAuthToken  # noqa: F401
 
     # Register blueprints
     from app.blueprints.public import public_bp

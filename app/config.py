@@ -45,6 +45,13 @@ class Config:
     # App
     APP_URL = os.environ.get("APP_URL", "http://localhost:5000")
 
+    # Remote MCP server (/mcp) for AI agents such as ChatGPT and Gemini.
+    # MCP_OWNER_PASSWORD: asked once when an agent connects through OAuth (ChatGPT).
+    # MCP_API_KEYS: "name=key,name2=key2" bearer keys for agents that send headers (Gemini CLI).
+    # The MCP endpoint stays off until at least one of the two is set.
+    MCP_OWNER_PASSWORD = os.environ.get("MCP_OWNER_PASSWORD", "")
+    MCP_API_KEYS = os.environ.get("MCP_API_KEYS", "")
+
     # Security / request hardening
     SESSION_COOKIE_HTTPONLY = True
     SESSION_COOKIE_SAMESITE = "Lax"

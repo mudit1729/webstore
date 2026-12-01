@@ -64,8 +64,11 @@ def register_cli(app):
         from app.models.settings import Settings
 
         # Remove demo products that have no actual image data
+        # Drafts are skipped: products added through the MCP server start as
+        # drafts and may get their photo later.
         empty_products = (
             Product.query
+            .filter(Product.status != "DRAFT")
             .filter(~Product.images.any(Image.image_data.isnot(None)))
             .all()
         )

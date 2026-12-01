@@ -2,6 +2,13 @@
 Flask==3.1.0
 gunicorn==23.0.0
 
+# ASGI server: serves the Flask site and the MCP server together (app/asgi.py)
+uvicorn==0.55.0
+asgiref==3.13.0
+
+# Remote MCP server for AI agents (ChatGPT, Gemini, Claude)
+mcp==2.3.0
+
 # Database
 Flask-SQLAlchemy==3.1.1
 Flask-Migrate==4.1.0
