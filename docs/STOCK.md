@@ -9,7 +9,7 @@ The app has three views, switched at the top of every screen:
 
 | View | Who | What it does |
 |---|---|---|
-| **Record** (teal) | Workers | 1. Photo of a supplier bill → Gemini reads the lines. 2. Check each line: the tag name, price and sizes (a suggested price is shown; costs and margins are not). 3. Print the 50 × 25 mm tags on a Bluetooth label printer, or send them to the shop laptop. Each piece gets a code like `D-1020-3`. Website photos are also here |
+| **Record** (teal) | Workers | 1. Photo of a supplier bill → Gemini reads the lines. 2. Check each line: the tag name, price and sizes (a suggested price is shown; costs and margins are not). While an exhibition is open, pick whether the stock goes to the shop or straight to that show; show stock counts as taken out to it. 3. Print the 50 × 25 mm tags on a Bluetooth label printer, or send them to the shop laptop. Each piece gets a code like `D-1020-3`. Website photos are also here |
 | **Sale** (maroon) | Workers | Scan tags (Bluetooth scanner, camera or typing), change a price, take the WhatsApp number and payment, complete the sale. The customer gets a GST bill link on WhatsApp |
 | **Master** (ink) | Owner only | Today's sales, stock at cost and margin; inventory search; exhibitions (stall fee, pieces out and back, what is left after the fee; closing a show marks unreturned pieces missing); count stock (pieces not found on a rack are marked missing, pieces found there move there); profit and GST on the laptop dashboard; shop settings (name, address, GSTIN, racks and rooms) |
 
@@ -32,7 +32,7 @@ in this project):
 | `STOCK_PASSWORD` | The shop password for the phone and the laptop. Changing it signs every device out. |
 | `STOCK_OWNER_PASSWORD` | The owner's second password for Master and the dashboard. It must differ from `STOCK_PASSWORD`. Until it is set, Master stays shut; Record and Sale still work. |
 | `GEMINI_API_KEY` | Already used for AI photos; also reads supplier bills. Without it, bills are typed in. |
-| `GEMINI_BILL_MODEL` | Optional. Defaults to `gemini-2.5-flash`. |
+| `GEMINI_BILL_MODEL` | Optional. Defaults to `gemini-4-hydrogen` (Gemini 4 Hydrogen). If Google refuses that model, bills are read with `gemini-2.5-flash` instead. |
 
 Deploying runs `flask db upgrade`, which adds the stock tables
 (migration `d4e5f6a7b8c9`). Nothing changes for existing products.

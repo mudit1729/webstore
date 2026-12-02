@@ -61,6 +61,26 @@ def make_bill(lines=None, **extra):
     return stock.save_bill(data)
 
 
+def test_new_stock_can_go_straight_to_an_exhibition(ctx):
+    from app.models.stock import Exhibition
+
+    show = stock.create_exhibition({"name": "Akriti Elite", "start": "2026-12-20"})
+    saved = make_bill(exhibition_location_id=show["location_id"])
+    assert saved["placed_at"] == "Akriti Elite · Dec 2026"
+    pieces = Piece.query.filter(Piece.code.in_(saved["codes"])).all()
+    assert {p.location_id for p in pieces} == {show["location_id"]}
+    summary = stock.exhibition_summary(db.session.get(Exhibition, show["id"]))
+    assert summary["taken"] == 4 and summary["still_out"] == 4
+
+    # Without a show the pieces stay in the shop.
+    shop = make_bill()
+    assert Piece.query.filter_by(code=shop["codes"][0]).one().location_id != show["location_id"]
+
+    stock.close_exhibition(db.session.get(Exhibition, show["id"]))
+    with pytest.raises(stock.StockError, match="closed"):
+        make_bill(exhibition_location_id=show["location_id"])
+
+
 def op(kind, **fields):
     return {"ref": stock.secrets.token_hex(12), "kind": kind, **fields}
 
@@ -85,6 +105,59 @@ def test_barcode_and_label():
     svg = label_svg({"code": "D-1020-3", "title": "Salwar suit", "size": "M", "price_paise": 380_000})
     assert "D-1020-3" in svg and "₹3,800" in svg and "Size M" in svg
     assert format_inr(1_860_000_00) == "₹18,60,000"
+
+
+class _Refused(Exception):
+    code = 404
+
+
+def _fake_gemini(monkeypatch, answers):
+    """Stand in for Gemini: each model name maps to JSON text or an exception."""
+    import google.generativeai as genai
+
+    asked = []
+
+    class Model:
+        def __init__(self, name):
+            self.name = name
+
+        def generate_content(self, *args, **kwargs):
+            asked.append(self.name)
+            answer = answers[self.name]
+            if isinstance(answer, Exception):
+                raise answer
+            return type("Response", (), {"text": answer})()
+
+    monkeypatch.setattr(genai, "configure", lambda **kwargs: None)
+    monkeypatch.setattr(genai, "GenerativeModel", Model)
+    return asked
+
+
+BILL_JSON = '{"supplier": "Manya Fashions", "bill_no": "17", "lines": []}'
+
+
+def test_bill_reader_uses_gemini_hydrogen(app, ctx, monkeypatch):
+    from app.services.bill_reader import read_bill
+
+    monkeypatch.setitem(app.config, "GEMINI_API_KEY", "test-key")
+    asked = _fake_gemini(monkeypatch, {"gemini-4-hydrogen": BILL_JSON})
+    assert read_bill(b"jpeg")["supplier"] == "Manya Fashions"
+    assert asked == ["gemini-4-hydrogen"]
+
+
+def test_bill_reader_falls_back_when_the_model_is_refused(app, ctx, monkeypatch):
+    from app.services.bill_reader import BillReadError, read_bill
+
+    monkeypatch.setitem(app.config, "GEMINI_API_KEY", "test-key")
+    asked = _fake_gemini(monkeypatch, {"gemini-4-hydrogen": _Refused("no such model"), "gemini-2.5-flash": BILL_JSON})
+    assert read_bill(b"jpeg")["bill_no"] == "17"
+    assert asked == ["gemini-4-hydrogen", "gemini-2.5-flash"]
+
+    # A bad answer is not a model problem: no second try.
+    asked = _fake_gemini(monkeypatch, {"gemini-4-hydrogen": "not json", "gemini-2.5-flash": BILL_JSON})
+    with pytest.raises(BillReadError):
+        read_bill(b"jpeg")
+    assert asked == ["gemini-4-hydrogen"]
 
 
 def test_bill_reader_normalise():
@@ -380,6 +453,21 @@ def test_master_locks_after_ten_idle_minutes(app):
     client.get("/stock/api/master")  # using it does
     with client.session_transaction() as sess:
         assert sess["stock_owner_until"] > before + 4 * 60
+
+
+def test_a_stale_cookie_cannot_undo_a_lock(app):
+    """A sync already on its way when Master locks sends back the old cookie."""
+    client = app.test_client()
+    login(client)
+    unlock(client)
+    stale = client.get_cookie("session").value
+    assert client.post("/stock/api/owner/lock", headers={"X-Stock-App": "1"}).status_code == 200
+    client.set_cookie("session", stale)  # the late reply overwrites the lock
+    assert client.get("/stock/api/master").status_code == 403
+    assert client.get("/stock/api/owner").json["unlocked"] is False
+
+    unlock(client)  # the password still opens it again
+    assert client.get("/stock/api/master").status_code == 200
 
 
 def test_counts_and_moves_need_the_owner(app):

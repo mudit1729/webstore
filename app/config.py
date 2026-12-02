@@ -61,7 +61,8 @@ class Config:
     # second, owner-only password. It must differ from STOCK_PASSWORD; until it
     # is set, Master stays shut and workers keep Record and Sale.
     STOCK_OWNER_PASSWORD = os.environ.get("STOCK_OWNER_PASSWORD", "")
-    GEMINI_BILL_MODEL = os.environ.get("GEMINI_BILL_MODEL", "gemini-2.5-flash")
+    # Optional: the bill reader uses gemini-4-hydrogen unless this names another model.
+    GEMINI_BILL_MODEL = os.environ.get("GEMINI_BILL_MODEL", "")
     PERMANENT_SESSION_LIFETIME = timedelta(days=120)
 
     # Security / request hardening

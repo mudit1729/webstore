@@ -591,6 +591,9 @@
     const bill = S.bill;
     const places = shelfPlaces();
     const place = loc(bill.location_id);
+    const shows = openShows();
+    if (bill.exhibition_location_id && !shows.some((e) => e.location_id === bill.exhibition_location_id)) bill.exhibition_location_id = null;
+    const show = bill.exhibition_location_id ? showByLocation(bill.exhibition_location_id) : null;
     const compact = bill.bill_id && !S.ui.editBill && bill.supplier && bill.bill_no;
     const total = parseFloat(bill.total_inr);
     const billCard = compact
@@ -598,7 +601,7 @@
           <span class="bill-thumb" aria-hidden="true"><span></span><span></span><span></span><span></span></span>
           <span class="what"><strong>${esc(bill.supplier)}</strong>
             <span class="small muted">Bill ${esc(bill.bill_no)}${bill.bill_date ? ' · ' + esc(fmtBillDate(bill.bill_date)) : ''}${total ? ' · ₹' + Math.round(total).toLocaleString('en-IN') : ''}</span>
-            <span class="small muted">Pieces go on ${esc(place ? place.name : 'the first rack')}</span></span>
+            <span class="small muted">${show ? `Pieces go to ${esc(show.name)}` : `Pieces go on ${esc(place ? place.name : 'the first rack')}`}</span></span>
           <span class="bill-side"><span class="pill">Read from photo</span><button class="link-btn" data-act="editBill">Edit</button></span>
         </section>`
       : `<section class="card stack" aria-label="Supplier bill">
@@ -611,8 +614,8 @@
           </div>
           <div class="grid-2">
             <label class="field"><span>Bill total (₹)</span><input type="number" inputmode="decimal" value="${esc(bill.total_inr || '')}" data-bind="bill.total_inr"></label>
-            <label class="field"><span>Put the pieces on</span><select data-bind="bill.location_id" data-type="int">
-              ${places.map((l) => `<option value="${l.id}" ${l.id === bill.location_id ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select></label>
+            ${show ? '' : `<label class="field"><span>Put the pieces on</span><select data-bind="bill.location_id" data-type="int">
+              ${places.map((l) => `<option value="${l.id}" ${l.id === bill.location_id ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select></label>`}
           </div>
         </section>`;
     const lines = bill.lines.map((line, n) => {
@@ -643,11 +646,20 @@
         </div></details>
       </article>`;
     }).join('');
+    const goesTo = shows.length ? `<section class="stack tight" aria-labelledby="goes-to">
+        <span class="field-label" id="goes-to">Where is this stock going?</span>
+        <div class="picks" role="group" aria-labelledby="goes-to">
+          <button class="pick" data-act="billShow" data-id="" aria-pressed="${!show}">The shop</button>
+          ${shows.map((e) => `<button class="pick" data-act="billShow" data-id="${e.location_id}" aria-pressed="${!!show && show.location_id === e.location_id}">${esc(e.name)}</button>`).join('')}
+        </div>
+        ${show ? `<span class="small muted">The pieces are listed at ${esc(show.name)} as soon as the bill is saved.</span>` : ''}
+      </section>` : '';
     return `<section class="screen">
       ${switcher('record')}
       ${topBar('Record', { sub: 'Step 2 of 3 · Check the lines' })}
       ${steps(2)}
       ${billCard}
+      ${goesTo}
       ${lines}
       <button class="btn btn-block" data-act="addLine">Add another line</button>
       <div class="sticky-foot">
@@ -1469,6 +1481,7 @@
       save('bill'); render();
     },
     editBill: () => { S.ui.editBill = !S.ui.editBill; render(); },
+    billShow: (d) => { S.bill.exhibition_location_id = d.id ? parseInt(d.id, 10) : null; save('bill'); render(); },
     addLine: () => { S.bill.lines.push(blankLine()); save('bill'); render(); },
     dropLine: (d) => { S.bill.lines.splice(parseInt(d.line, 10), 1); save('bill'); render(); },
     useSuggested: (d) => {
@@ -1509,7 +1522,8 @@
         S.tags = { codes: saved.codes, stage: 'list', preview: saved.codes[0] };
         save('bill', 'tags');
         await syncNow({ home: true });
-        toast(`${count(saved.codes.length, 'piece')} saved.`);
+        const show = bill.exhibition_location_id ? showByLocation(bill.exhibition_location_id) : null;
+        toast(show ? `${count(saved.codes.length, 'piece')} saved and listed at ${show.name}.` : `${count(saved.codes.length, 'piece')} saved.`);
         go('tags');
       } catch (e) {
         toast(e.message, true);

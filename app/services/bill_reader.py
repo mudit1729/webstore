@@ -11,7 +11,10 @@ from app.services.stock_service import gst_rate_for, suggest_price
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MODEL = "gemini-2.5-flash"
+DEFAULT_MODEL = "gemini-4-hydrogen"
+# Used only when Google refuses DEFAULT_MODEL (unknown model, no access), so
+# a model problem never stops the shop from reading bills.
+FALLBACK_MODEL = "gemini-2.5-flash"
 VALID_GST = {0, 5, 12, 18, 28}
 
 PROMPT = """This is a photo of an Indian GST purchase bill (tax invoice) from a clothing
@@ -84,6 +87,15 @@ def normalise(raw: dict) -> dict:
     }
 
 
+def _model_refused(exc: Exception) -> bool:
+    """True when Google turned down the model itself (unknown name, no access)."""
+    code = getattr(exc, "code", None)
+    try:
+        return int(code) in (400, 403, 404)
+    except (TypeError, ValueError):
+        return False
+
+
 def read_bill(jpeg: bytes) -> dict:
     api_key = current_app.config.get("GEMINI_API_KEY")
     if not api_key:
@@ -91,17 +103,24 @@ def read_bill(jpeg: bytes) -> dict:
     import google.generativeai as genai
 
     genai.configure(api_key=api_key)
-    model = genai.GenerativeModel(current_app.config.get("GEMINI_BILL_MODEL") or DEFAULT_MODEL)
-    try:
-        response = model.generate_content(
-            [PROMPT, {"mime_type": "image/jpeg", "data": jpeg}],
-            generation_config={"response_mime_type": "application/json", "temperature": 0},
-            request_options={"timeout": 60},
-        )
-        raw = json.loads(response.text)
-    except Exception as exc:  # network, quota, safety block or bad JSON
-        logger.exception("Bill reading failed")
-        raise BillReadError("The bill couldn't be read. Try a sharper photo, or type the lines in.") from exc
+    first = current_app.config.get("GEMINI_BILL_MODEL") or DEFAULT_MODEL
+    models = [first] + ([FALLBACK_MODEL] if first != FALLBACK_MODEL else [])
+    raw = None
+    for name in models:
+        try:
+            response = genai.GenerativeModel(name).generate_content(
+                [PROMPT, {"mime_type": "image/jpeg", "data": jpeg}],
+                generation_config={"response_mime_type": "application/json", "temperature": 0},
+                request_options={"timeout": 60},
+            )
+            raw = json.loads(response.text)
+            break
+        except Exception as exc:  # network, quota, safety block or bad JSON
+            if name != models[-1] and _model_refused(exc):
+                logger.warning("Bill model %s refused (%s); trying %s", name, exc, models[-1])
+                continue
+            logger.exception("Bill reading failed with %s", name)
+            raise BillReadError("The bill couldn't be read. Try a sharper photo, or type the lines in.") from exc
     if not isinstance(raw, dict):
         raise BillReadError("The bill couldn't be read. Try a sharper photo, or type the lines in.")
     return normalise(raw)

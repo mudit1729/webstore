@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import io
 import os
+import secrets
 import threading
 import time
 from functools import wraps
@@ -34,6 +35,7 @@ from PIL import ImageOps
 from app.blueprints.stock import stock_bp
 from app.extensions import db
 from app.models.product import Product
+from app.models.settings import Settings
 from app.models.stock import Exhibition, PrintJob, Sale, SupplierBill
 from app.services import stock_reports as reports
 from app.services import stock_service as stock
@@ -104,9 +106,25 @@ def _owner_fingerprint() -> str:
     return hmac.new(key, b"stock-owner:" + _owner_password().encode(), hashlib.sha256).hexdigest()[:32]
 
 
-def lock_owner() -> None:
+REVOKED = "stock_owner_revoked:"
+
+
+def lock_owner(revoke: bool = False) -> None:
+    """Lock Master on this device. With revoke, the server also remembers that
+    this unlock is over: the session lives in a cookie, and a request that was
+    already on its way (a background sync) would otherwise send back the old,
+    unlocked cookie and quietly undo the lock."""
+    unlock_id = session.pop("stock_owner_id", None)
     session.pop("stock_owner", None)
     session.pop("stock_owner_until", None)
+    if revoke and unlock_id:
+        now = int(time.time())
+        db.session.add(Settings(key=REVOKED + str(unlock_id)[:40], value=str(now)))
+        # An unlock can't outlive 10 idle minutes, so a day of history is plenty.
+        Settings.query.filter(
+            Settings.key.like(REVOKED + "%"), Settings.value < str(now - 24 * 3600)
+        ).delete(synchronize_session=False)
+        db.session.commit()
 
 
 def owner_unlocked(touch: bool = True) -> bool:
@@ -115,6 +133,10 @@ def owner_unlocked(touch: bool = True) -> bool:
     if owner_setup() != "ready" or not signed_in():
         return False
     if not hmac.compare_digest(str(session.get("stock_owner", "")), _owner_fingerprint()):
+        return False
+    unlock_id = session.get("stock_owner_id")
+    if not unlock_id or db.session.get(Settings, REVOKED + str(unlock_id)[:40]) is not None:
+        lock_owner()
         return False
     until = session.get("stock_owner_until")
     now = time.time()
@@ -167,6 +189,7 @@ def _try_owner_password(password: str) -> str | None:
         return "Too many wrong tries. Wait 15 minutes, then try again."
     if hmac.compare_digest(str(password or "").encode(), _owner_password().encode()):
         session["stock_owner"] = _owner_fingerprint()
+        session["stock_owner_id"] = secrets.token_hex(12)
         session["stock_owner_until"] = time.time() + OWNER_IDLE_SECONDS
         return None
     _record_failure(ip)
@@ -262,8 +285,8 @@ def login():
 
 @stock_bp.route("/stock/logout", methods=["POST"])
 def logout():
+    lock_owner(revoke=True)
     session.pop("stock_auth", None)
-    lock_owner()
     return redirect(url_for("stock.login"))
 
 
@@ -473,7 +496,7 @@ def api_owner_unlock():
 @stock_bp.route("/stock/api/owner/lock", methods=["POST"])
 @api
 def api_owner_lock():
-    lock_owner()
+    lock_owner(revoke=True)
     return jsonify(owner_status())
 
 

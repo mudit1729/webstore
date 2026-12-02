@@ -180,7 +180,8 @@ def _move(piece: Piece, to_location_id, reason: str, ref: str | None, at: dateti
 
 # ── locations ──────────────────────────────────────────────────────────
 def ensure_default_locations() -> None:
-    if StockLocation.query.first():
+    # Racks and rooms only: an exhibition made first must not stop the shop's own places.
+    if StockLocation.query.filter(StockLocation.kind.in_(["SHOP", "STORE"])).first():
         return
     for index, (name, kind) in enumerate(DEFAULT_LOCATIONS):
         db.session.add(StockLocation(name=name, kind=kind, sort_order=index))
@@ -407,6 +408,16 @@ def save_bill(data: dict) -> dict:
     db.session.flush()
 
     location = _location(data["location_id"]) if data.get("location_id") else default_location()
+    # Stock bought for a show goes straight there: received into the shop,
+    # then taken out to the exhibition, so the show counts it as taken.
+    show = None
+    if data.get("exhibition_location_id"):
+        show = _location(data["exhibition_location_id"])
+        if show.kind != "EXHIBITION":
+            raise StockError("Pick an exhibition that is open, or the shop.")
+    if location.kind == "EXHIBITION":  # asked to put the pieces on a show itself
+        show = show or location
+        location = default_location()
     received_at = utcnow()
     made = []
     for number, line in enumerate(lines, start=1):
@@ -459,6 +470,10 @@ def save_bill(data: dict) -> dict:
             db.session.flush()
             _move(piece, location.id, "RECEIVED", None, received_at)
             piece.location_id = location.id
+            if show is not None:
+                db.session.flush()
+                _move(piece, show.id, "EXHIBITION_OUT", None, received_at)
+                piece.location_id = show.id
             codes.append(piece.code)
         _audit("CREATE_DRAFT", product, bill=bill.id, supplier=supplier.name, pieces=quantity)
         db.session.flush()
@@ -469,6 +484,7 @@ def save_bill(data: dict) -> dict:
     return {
         "bill_id": bill.id,
         "supplier": supplier.name,
+        "placed_at": show.name if show is not None else location.name,
         "products": made,
         "codes": [code for item in made for code in item["codes"]],
     }
