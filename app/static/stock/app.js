@@ -428,7 +428,7 @@
   }
 
   function steps(current) {
-    const names = ['Bill photo', 'Check the lines', 'Print tags'];
+    const names = ['Bill photo', 'Check the items', 'Print tags'];
     return `<ol class="steps" aria-label="Steps">${names.map((name, i) => `<li class="${i < current ? 'done' : ''}"${i === current - 1 ? ' aria-current="step"' : ''}><span></span>${name}</li>`).join('')}</ol>`;
   }
 
@@ -667,12 +667,12 @@
     const fromSupplier = supplierPicks(bill);
     return `<section class="screen">
       ${switcher('record')}
-      ${topBar('Stock in', { sub: 'Step 2 of 3 · Check the lines' })}
+      ${topBar('Stock in', { sub: 'Step 2 of 3 · Check the items' })}
       ${steps(2)}
       ${billCard}
       ${fromSupplier}
       ${lines}
-      <button class="btn btn-block" data-act="addLine">Add another line</button>
+      <button class="btn btn-block" data-act="addLine">Add another item</button>
       <div class="sticky-foot">
         <span class="small muted center" id="bill-summary">${billSummary(bill)}</span>
         <button class="btn btn-primary btn-block btn-big" data-act="saveBill" id="save-bill">Save and print ${count(billPieces(bill), 'tag')}</button>
@@ -1532,10 +1532,10 @@
       }
       for (const [n, line] of bill.lines.entries()) {
         const f = lineFigures(line);
-        if (!String(line.title || '').trim()) { toast(`Line ${n + 1}: add the name for the tag.`, true); return; }
-        if (!f.price) { toast(`Line ${n + 1}: add the selling price.`, true); return; }
-        if (!f.cost) { toast(`Line ${n + 1}: add the cost.`, true); return; }
-        if (f.sized && f.sized !== f.quantity) { toast(`Line ${n + 1}: the sizes add up to ${f.sized}, not ${f.quantity}.`, true); return; }
+        if (!String(line.title || '').trim()) { toast(`Item ${n + 1}: add the name for the tag.`, true); return; }
+        if (!f.price) { toast(`Item ${n + 1}: add the selling price.`, true); return; }
+        if (!f.cost) { toast(`Item ${n + 1}: add the cost.`, true); return; }
+        if (f.sized && f.sized !== f.quantity) { toast(`Item ${n + 1}: the sizes add up to ${f.sized}, not ${f.quantity}.`, true); return; }
       }
       if (!S.online) { toast('Saving stock needs a connection.', true); return; }
       // New stock always starts on the shop's first rack.
