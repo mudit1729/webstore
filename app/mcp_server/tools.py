@@ -428,6 +428,8 @@ def register_tools(mcp: MCPServer, flask_app) -> None:
             product = _get_product(dress_id)
             if product.status != "DRAFT":
                 raise ToolError(f"{product.dress_id} is {product.status}, not a draft. Hide it with set_product_status instead.")
+            if product.pieces.count():
+                raise ToolError(f"{product.dress_id} has stock pieces from a supplier bill, so it can't be deleted.")
             code, title = product.dress_id, product.title
             _audit("DISCARD", product, dress_id=code, title=title)
             db.session.delete(product)

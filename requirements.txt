@@ -9,6 +9,9 @@ asgiref==3.13.0
 # Remote MCP server for AI agents (ChatGPT, Gemini, Claude)
 mcp==2.3.0
 
+# Barcodes on the stock tags (app/services/labels.py)
+python-barcode==0.15.1
+
 # Database
 Flask-SQLAlchemy==3.1.1
 Flask-Migrate==4.1.0

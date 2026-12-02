@@ -198,6 +198,8 @@ def discard_draft(product_id, admin_id):
     product = db.session.get(Product, product_id)
     if not product or product.status != "DRAFT":
         return False
+    if product.pieces.count():
+        return False  # stock from a supplier bill; deleting it would lose the pieces
 
     # Collect storage keys for cleanup
     storage_keys = [img.storage_key for img in product.images]

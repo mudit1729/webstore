@@ -1,4 +1,5 @@
 import os
+from datetime import timedelta
 
 
 class Config:
@@ -51,6 +52,13 @@ class Config:
     # The MCP endpoint stays off until at least one of the two is set.
     MCP_OWNER_PASSWORD = os.environ.get("MCP_OWNER_PASSWORD", "")
     MCP_API_KEYS = os.environ.get("MCP_API_KEYS", "")
+
+    # Rangoli Stock phone app (/stock): off until STOCK_PASSWORD is set.
+    # The phone stays signed in for PERMANENT_SESSION_LIFETIME; changing the
+    # password signs every phone out.
+    STOCK_PASSWORD = os.environ.get("STOCK_PASSWORD", "")
+    GEMINI_BILL_MODEL = os.environ.get("GEMINI_BILL_MODEL", "gemini-2.5-flash")
+    PERMANENT_SESSION_LIFETIME = timedelta(days=120)
 
     # Security / request hardening
     SESSION_COOKIE_HTTPONLY = True

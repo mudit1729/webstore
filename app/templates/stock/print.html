@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en-IN" data-version="{{ version }}">
+<head>
+{% include "stock/_head.html" %}
+<title>Print station · Rangoli Stock</title>
+<style>
+@page { size: 50mm 25mm; margin: 0; }
+@media print {
+  body { background: #fff !important; }
+  .station { display: none !important; }
+  #sheet { display: block !important; }
+  #sheet .tag { width: 50mm; height: 25mm; page-break-after: always; break-after: page; overflow: hidden; }
+  #sheet .tag svg { display: block; width: 50mm; height: 25mm; }
+}
+#sheet { display: none; }
+</style>
+</head>
+<body class="page-print">
+<main class="station">
+  <header class="station-head">
+    <div>
+      <h1 class="brand">Print station</h1>
+      <p class="muted">Keep this page open on the shop laptop. Tags sent from the phone appear here.</p>
+    </div>
+    <span id="status" class="chip"><span class="dot"></span>Starting…</span>
+  </header>
+  <section class="card stack">
+    <label class="check"><input type="checkbox" id="auto"> Print new tags automatically</label>
+    <p class="muted small">For printing without the print window, start Chrome with <code>--kiosk-printing</code> and set the label printer as the default printer. Paper size: 50 × 25 mm, margins none, scale 100%.</p>
+  </section>
+  <section aria-labelledby="queue-h" class="stack">
+    <h2 id="queue-h">Waiting to print</h2>
+    <div id="queue" class="stack"><p class="muted">Checking…</p></div>
+  </section>
+</main>
+<div id="sheet" aria-hidden="true"></div>
+<script src="/static/stock/print.js?v={{ version }}" defer></script>
+</body>
+</html>

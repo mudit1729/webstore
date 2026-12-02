@@ -1,0 +1,307 @@
+"""Tests for Rangoli Stock: bills → pieces, sales, moves, counts, shows, tags."""
+import io
+from datetime import date
+
+import pytest
+from PIL import Image as PILImage
+
+from app import create_app
+from app.config import TestingConfig, config_map
+from app.extensions import db
+from app.models.product import Product
+from app.models.stock import Piece, Sale, StockLocation
+from app.services import stock_service as stock
+from app.services.bill_reader import normalise
+from app.services.labels import code128_modules, format_inr, label_svg
+
+PASSWORD = "shop-password-for-tests"
+BASE = "http://localhost:5000"
+
+
+@pytest.fixture(scope="module")
+def app(tmp_path_factory):
+    db_path = tmp_path_factory.mktemp("stock") / "store.db"
+
+    class StockTestConfig(TestingConfig):
+        SQLALCHEMY_DATABASE_URI = f"sqlite:///{db_path}"
+        REDIS_URL = ""
+        APP_URL = BASE
+        STOCK_PASSWORD = PASSWORD
+        GEMINI_API_KEY = ""
+
+    config_map["stock-test"] = StockTestConfig
+    flask_app = create_app("stock-test")
+    with flask_app.app_context():
+        db.create_all()
+    yield flask_app
+    config_map.pop("stock-test", None)
+
+
+@pytest.fixture
+def ctx(app):
+    with app.app_context():
+        yield
+
+
+def make_bill(lines=None, **extra):
+    data = {
+        "supplier": "Manya Fashions",
+        "bill_no": extra.pop("bill_no", None) or f"B-{stock.secrets.token_hex(3)}",
+        "bill_date": "2026-08-03",
+        "total_inr": 17598,
+        "lines": lines or [{
+            "title": "Salwar suit", "description": "SALWAR SUIT (5%) 2382", "hsn": "6204",
+            "quantity": 4, "cost_inr": 2095, "gst_rate": 5, "price_inr": 3800,
+            "sizes": {"S": 1, "M": 1, "L": 1, "XL": 1},
+        }],
+        **extra,
+    }
+    return stock.save_bill(data)
+
+
+def op(kind, **fields):
+    return {"ref": stock.secrets.token_hex(12), "kind": kind, **fields}
+
+
+# ── rules ──────────────────────────────────────────────────────────────
+def test_gst_rules():
+    assert stock.gst_rate_for(262_500) == 5     # ₹2,500 + 5% = ₹2,625 with GST
+    assert stock.gst_rate_for(262_600) == 18
+    assert stock.split_gst(380_000, 18) == (322_034, 57_966)
+    assert stock.financial_year(date(2026, 3, 31)) == "25-26"
+    assert stock.financial_year(date(2026, 4, 1)) == "26-27"
+    assert stock.suggest_price(209_500) == 380_000
+    assert stock.clean_phone("98765 43210") == "919876543210"
+    with pytest.raises(stock.StockError):
+        stock.clean_phone("12345")
+
+
+def test_barcode_and_label():
+    modules = code128_modules("D-1020-3")
+    assert modules.startswith("11010010000")  # Code 128 start B
+    assert modules.endswith("1100011101011")  # stop pattern
+    svg = label_svg({"code": "D-1020-3", "title": "Salwar suit", "size": "M", "price_paise": 380_000})
+    assert "D-1020-3" in svg and "₹3,800" in svg and "Size M" in svg
+    assert format_inr(1_860_000_00) == "₹18,60,000"
+
+
+def test_bill_reader_normalise():
+    read = normalise({
+        "supplier": " Manya  Fashions ", "bill_no": "405", "bill_date": "2026-08-03", "total_inr": "17,598",
+        "lines": [
+            {"description": "SALWAR SUIT (5%) 2382", "tag_name": "salwar suit", "hsn": "6204", "quantity": "8", "rate_inr": "2095", "gst_rate": 5},
+            {"description": "Freight", "quantity": 0, "rate_inr": 200},
+        ],
+    })
+    assert read["supplier"] == "Manya Fashions" and read["total_inr"] == 17598
+    assert len(read["lines"]) == 1
+    line = read["lines"][0]
+    assert line["title"] == "Salwar suit" and line["quantity"] == 8 and line["price_inr"] == 3800
+
+
+# ── bills ──────────────────────────────────────────────────────────────
+def test_save_bill_makes_pieces(ctx):
+    saved = make_bill()
+    product = Product.query.filter_by(dress_id=saved["products"][0]["dress_id"]).one()
+    pieces = product.pieces.order_by(Piece.code).all()
+    assert [p.code for p in pieces] == [f"{product.dress_id}-{n}" for n in range(1, 5)]
+    assert sorted(p.size for p in pieces) == ["L", "M", "S", "XL"]
+    assert all(p.status == "IN_STOCK" and p.location_id and p.cost_paise == 209_500 for p in pieces)
+    assert product.status == "DRAFT" and product.price_inr == 380_000
+    assert sorted(v.value for v in product.variants) == ["L", "M", "S", "XL"]
+
+    with pytest.raises(stock.StockError, match="already saved"):
+        make_bill(bill_no=pieces[0].bill.bill_no)
+    db.session.rollback()
+    with pytest.raises(stock.StockError, match="sizes add up"):
+        make_bill(lines=[{"title": "Kurti", "quantity": 3, "cost_inr": 900, "price_inr": 1800, "sizes": {"M": 2}}])
+    db.session.rollback()
+
+
+# ── sales ──────────────────────────────────────────────────────────────
+def test_sale_is_applied_once(ctx):
+    saved = make_bill()
+    codes = saved["codes"]
+    product = Product.query.filter_by(dress_id=saved["products"][0]["dress_id"]).one()
+    product.status = "PUBLISHED"
+    db.session.commit()
+
+    sale_op = op("sale", payment="UPI", customer_phone="9876543210",
+                 items=[{"code": codes[0], "price_paise": 380_000}, {"code": codes[1], "price_paise": 250_000}])
+    first = stock.apply_op(sale_op)
+    assert first["ok"], first
+    sale = first["sale"]
+    assert sale["bill_no"].startswith("RB/") and sale["total_paise"] == 630_000
+    assert [i["gst_rate"] for i in sale["items"]] == [18, 5]
+    assert sale["bill_url"].startswith(f"{BASE}/bill/")
+
+    again = stock.apply_op(sale_op)
+    assert again == first
+    assert Sale.query.filter_by(client_ref=sale_op["ref"]).count() == 1
+
+    second = stock.apply_op(op("sale", payment="CASH", items=[{"code": codes[0], "price_paise": 380_000}]))
+    assert not second["ok"] and "already sold" in second["error"]
+
+    rest = stock.apply_op(op("sale", payment="CARD", items=[{"code": c} for c in codes[2:]]))
+    assert rest["ok"]
+    db.session.refresh(product)
+    assert product.status == "SOLD_OUT"
+
+
+def test_bill_numbers_count_up(ctx):
+    saved = make_bill()
+    numbers = []
+    for code in saved["codes"][:2]:
+        result = stock.apply_op(op("sale", payment="CASH", items=[{"code": code}]))
+        numbers.append(int(result["sale"]["bill_no"].rsplit("/", 1)[1]))
+    assert numbers[1] == numbers[0] + 1
+
+
+# ── moves, exhibitions, counts ─────────────────────────────────────────
+def test_exhibition_out_sell_back_and_close(ctx):
+    codes = make_bill()["codes"]
+    show = stock.create_exhibition({"name": "Hilife Exhibition", "start": "2026-12-12", "end": "2026-12-14", "stall_fee_inr": 5000})
+    loc_id = show["location_id"]
+
+    out = stock.apply_op(op("move", to_location_id=loc_id, codes=codes))
+    assert out["ok"] and len(out["moved"]) == 4
+    sold = stock.apply_op(op("sale", payment="CARD", location_id=loc_id, items=[{"code": codes[0]}]))
+    assert sold["ok"]
+    shelf = stock.default_location()
+    back = stock.apply_op(op("move", to_location_id=shelf.id, codes=[codes[1]]))
+    assert back["ok"] and back["moved"] == [codes[1]]
+
+    from app.models.stock import Exhibition
+    ex = db.session.get(Exhibition, show["id"])
+    summary = stock.exhibition_summary(ex)
+    assert (summary["taken"], summary["sold"], summary["still_out"]) == (4, 1, 2)
+    assert summary["sales_paise"] == 380_000 and summary["cost_paise"] == 209_500
+    assert summary["left_paise"] == 380_000 - 209_500 - 500_000
+
+    closed = stock.close_exhibition(ex)
+    assert closed["status"] == "CLOSED" and sorted(closed["missing_codes"]) == sorted(codes[2:])
+    late = stock.apply_op(op("move", to_location_id=loc_id, codes=[codes[1]]))
+    assert not late["ok"] and "closed" in late["error"]
+
+
+def test_count_marks_missing_and_finds(ctx):
+    codes = make_bill()["codes"]
+    rack = StockLocation(name=f"Rack test {stock.secrets.token_hex(2)}", kind="SHOP")
+    db.session.add(rack)
+    db.session.commit()
+    stock.apply_op(op("move", to_location_id=rack.id, codes=codes[:3]))
+
+    # codes[3] is on another rack but turns up here; codes[2] is not found.
+    result = stock.apply_op(op("count", location_id=rack.id, codes=[codes[0], codes[1], codes[3], "D-0000-9"]))
+    assert result["ok"]
+    assert result["missing"] == [codes[2]]
+    assert result["moved_here"] == [codes[3]]
+    assert any("not in the stock list" in p for p in result["problems"])
+    assert Piece.query.filter_by(code=codes[2]).one().status == "MISSING"
+
+    found = stock.apply_op(op("move", to_location_id=rack.id, codes=[codes[2]]))
+    assert found["ok"] and Piece.query.filter_by(code=codes[2]).one().status == "IN_STOCK"
+
+
+# ── tags and the website ───────────────────────────────────────────────
+def _jpeg():
+    buf = io.BytesIO()
+    PILImage.new("RGB", (40, 60), (200, 120, 140)).save(buf, format="JPEG")
+    return buf.getvalue()
+
+
+def test_tags_and_photo_publish(ctx):
+    saved = make_bill()
+    product = Product.query.filter_by(dress_id=saved["products"][0]["dress_id"]).one()
+    job = stock.create_print_job(saved["codes"])
+    assert [l["code"] for l in job["labels"]] == saved["codes"]
+
+    stock.set_product_photo(product, _jpeg())
+    assert product.status == "DRAFT"  # no printed tag yet
+    from app.models.stock import PrintJob
+    stock.finish_print_job(db.session.get(PrintJob, job["id"]))
+    db.session.refresh(product)
+    assert product.status == "PUBLISHED"
+    assert all(p.tag_printed_at for p in product.pieces)
+
+
+def test_home_stats(ctx):
+    make_bill()
+    home = stock.home_stats()
+    assert home["in_stock"] > 0 and home["stock_cost_paise"] > 0
+    assert {a["kind"] for a in home["attention"]} >= {"tags", "photo"}
+
+
+def test_seed_demo_keeps_stock(app):
+    with app.app_context():
+        saved = make_bill()
+        product = Product.query.filter_by(dress_id=saved["products"][0]["dress_id"]).one()
+        product.status = "PUBLISHED"  # published, no photo: seed-demo used to delete these
+        db.session.commit()
+        dress_id = product.dress_id
+    result = app.test_cli_runner().invoke(args=["seed-demo"])
+    assert result.exit_code == 0, result.output
+    with app.app_context():
+        assert Product.query.filter_by(dress_id=dress_id).first() is not None
+
+
+# ── HTTP ───────────────────────────────────────────────────────────────
+@pytest.fixture
+def client(app):
+    return app.test_client()
+
+
+def login(client):
+    response = client.post("/stock/login", data={"password": PASSWORD})
+    assert response.status_code == 302
+
+
+def test_pages_need_sign_in(client):
+    assert client.get("/stock").status_code == 302
+    assert client.get("/stock/api/home").status_code == 401
+    assert client.post("/stock/login", data={"password": "nope"}).status_code == 401
+    assert client.get("/stock/sw.js").status_code == 200
+    assert client.get("/stock/manifest.webmanifest").json["start_url"] == "/stock"
+
+
+def test_api_flow_over_http(client, app):
+    login(client)
+    assert client.get("/stock").status_code == 200
+    headers = {"X-Stock-App": "1"}
+    assert client.post("/stock/api/bills", json={}).status_code == 400  # missing header
+
+    bill = {
+        "supplier": "Brinda Fashions", "bill_no": "BF-77", "bill_date": "2026-09-01", "total_inr": 9000,
+        "lines": [{"title": "Cord set", "quantity": 2, "cost_inr": 1895, "price_inr": 3600, "sizes": {}}],
+    }
+    saved = client.post("/stock/api/bills", json=bill, headers=headers)
+    assert saved.status_code == 200, saved.json
+    codes = saved.json["codes"]
+
+    sync = client.get("/stock/api/sync").json
+    assert {p["c"] for p in sync["pieces"]} >= set(codes)
+    assert sync["locations"]
+
+    tag = client.get(f"/stock/tag/{codes[0]}.svg")
+    assert tag.status_code == 200 and tag.mimetype == "image/svg+xml"
+
+    ops = client.post("/stock/api/ops", headers=headers, json={"ops": [
+        {"ref": "phone-sale-0001", "kind": "sale", "payment": "CASH", "customer_phone": "", "items": [{"code": codes[0]}]},
+    ]})
+    result = ops.json["results"][0]
+    assert result["ok"], result
+
+    client.post("/stock/api/shop", headers=headers, json={"name": "Rangoli Boutique", "gstin": "36ABCDE1234F1Z5", "address": "Hyderabad"})
+    token = result["sale"]["bill_url"].rsplit("/", 1)[1]
+    page = app.test_client().get(f"/bill/{token}")  # public, no sign-in
+    assert page.status_code == 200
+    assert "36ABCDE1234F1Z5" in page.text and result["sale"]["bill_no"] in page.text
+    assert app.test_client().get("/bill/not-a-real-token").status_code == 404
+
+    jobs = client.get("/stock/api/print-jobs").json["jobs"]
+    assert jobs == [] or all("labels" in j for j in jobs)
+    assert client.get("/stock/api/printer").json["ready"] is True
+
+    bad_photo = client.post(f"/stock/api/products/{saved.json['products'][0]['dress_id']}/photo", headers=headers,
+                            data={"photo": (io.BytesIO(b"not a photo"), "x.jpg")}, content_type="multipart/form-data")
+    assert bad_photo.status_code == 400

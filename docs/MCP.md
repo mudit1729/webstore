@@ -22,7 +22,9 @@ Every change goes into `audit_log` with `admin_id = 0` and
 
 ## Turning it on (Railway)
 
-The endpoint is off until one of these variables is set on the web service:
+The endpoint is off until one of these variables is set on the Railway service that
+serves www.rangoli-boutique.com (in this project it is the one named `worker`; the
+service named `web` has no settings and does not serve the site):
 
 | Variable | Used by | Value |
 |---|---|---|

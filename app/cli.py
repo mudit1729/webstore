@@ -63,13 +63,17 @@ def register_cli(app):
         from app.models.image import Image
         from app.models.settings import Settings
 
+        from app.models.stock import Piece
+
         # Remove demo products that have no actual image data
         # Drafts are skipped: products added through the MCP server start as
-        # drafts and may get their photo later.
+        # drafts and may get their photo later. Products with stock pieces are
+        # real shop stock (and sales history), never demo data.
         empty_products = (
             Product.query
             .filter(Product.status != "DRAFT")
             .filter(~Product.images.any(Image.image_data.isnot(None)))
+            .filter(~Product.pieces.any(Piece.id.isnot(None)))
             .all()
         )
         if empty_products:

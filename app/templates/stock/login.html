@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en-IN">
+<head>
+{% include "stock/_head.html" %}
+<title>Sign in · Rangoli Stock</title>
+</head>
+<body class="page-login">
+<main class="login">
+  <h1 class="brand">Rangoli Stock</h1>
+  <p class="muted">The shop's stock, sales and tags. Sign in once on this phone or laptop.</p>
+  <form method="post" action="/stock/login" class="card stack">
+    <input type="hidden" name="next" value="{{ next_path }}">
+    <label class="field">
+      <span>Shop password</span>
+      <input type="password" name="password" autocomplete="current-password" required autofocus>
+    </label>
+    {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+    <button class="btn btn-primary btn-block" type="submit">Sign in</button>
+  </form>
+</main>
+</body>
+</html>

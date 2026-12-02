@@ -36,13 +36,16 @@ def create_app(config_name=None):
     # Import models so Alembic sees them
     from app.models import Product, VariantOption, Image, Settings, AuditLog  # noqa: F401
     from app.models import McpOAuthClient, McpOAuthCode, McpOAuthToken  # noqa: F401
+    from app.models import stock  # noqa: F401
 
     # Register blueprints
     from app.blueprints.public import public_bp
     from app.blueprints.telegram import telegram_bp
+    from app.blueprints.stock import stock_bp
 
     flask_app.register_blueprint(public_bp)
     flask_app.register_blueprint(telegram_bp, url_prefix="/telegram")
+    flask_app.register_blueprint(stock_bp)
 
     # Register CLI commands
     from app.cli import register_cli
