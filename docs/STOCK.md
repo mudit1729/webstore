@@ -114,6 +114,10 @@ works on a phone.
   lists that month's supplier bills with GSTIN, value and GST.
 - Stock on a past day is worked out from when each piece was received, sold or
   marked missing.
+- A bill added long after its stock arrived can carry the day it arrived
+  (`received_on` on `POST /stock/api/bills`, between the bill date and today).
+  The pieces then count as stock from that day, and the month list goes back
+  to the earliest supplier bill.
 
 ## How the pieces fit
 

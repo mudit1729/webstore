@@ -275,3 +275,39 @@ def test_very_old_op_time_is_taken_as_now(ctx):
     result = stock.apply_op(op("sale", payment="CASH", items=[{"code": code}], at="1999-12-31T00:00:00Z"))
     assert result["ok"] and "/99-00/" not in result["sale"]["bill_no"]
     assert result["sale"]["at"][:4] == str(datetime.now(timezone.utc).year)
+
+
+# 13. old bills added later keep the day the stock arrived
+def test_bill_can_carry_the_day_its_stock_arrived(ctx):
+    saved = stock.save_bill(bill_data(bill_date="2026-10-05", received_on="2026-10-05"))
+    pieces = Piece.query.filter(Piece.code.in_(saved["codes"])).all()
+    assert len(pieces) == 2
+    for piece in pieces:
+        arrived = stock.aware(piece.received_at)
+        assert stock.ist_day(arrived) == date(2026, 10, 5)
+        assert arrived.astimezone(stock.IST).hour == 12
+        move = StockMove.query.filter_by(piece_id=piece.id, reason="RECEIVED").one()
+        assert stock.aware(move.at) == arrived
+    bill = db.session.get(SupplierBill, saved["bill_id"])
+    assert stock.ist_day(stock.aware(bill.saved_at)) == stock.ist_day(stock.utcnow())  # saved today
+
+
+def test_bill_without_a_received_day_arrives_now(ctx):
+    before = stock.utcnow() - timedelta(seconds=5)
+    saved = stock.save_bill(bill_data(bill_date="2026-10-05"))
+    today = stock.ist_day(stock.utcnow()).isoformat()
+    again = stock.save_bill(bill_data(bill_date="2026-10-05", received_on=today))
+    for code in saved["codes"] + again["codes"]:
+        assert stock.aware(Piece.query.filter_by(code=code).one().received_at) >= before
+
+
+def test_received_day_is_checked(ctx):
+    tomorrow = (stock.ist_day(stock.utcnow()) + timedelta(days=1)).isoformat()
+    with pytest.raises(stock.StockError, match="future"):
+        stock.save_bill(bill_data(bill_date="2026-10-05", received_on=tomorrow))
+    with pytest.raises(stock.StockError, match="before the date on the bill"):
+        stock.save_bill(bill_data(bill_date="2026-10-05", received_on="2026-10-04"))
+    with pytest.raises(stock.StockError, match="too far back"):
+        stock.save_bill(bill_data(bill_date="", received_on="2025-12-31"))
+    with pytest.raises(stock.StockError, match="Not a date"):
+        stock.save_bill(bill_data(bill_date="2026-10-05", received_on="last week"))

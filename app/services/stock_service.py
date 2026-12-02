@@ -521,6 +521,20 @@ def save_bill(data: dict) -> dict:
     if location.kind == "EXHIBITION":  # new stock always starts in the shop
         location = default_location()
     received_at = utcnow()
+    # Stock that arrived before it was put in the app (an old bill added later)
+    # keeps the day it arrived, so past months and "unsold for N days" are right.
+    received_on = parse_day(data.get("received_on"))
+    if received_on:
+        today = ist_day(received_at)
+        if received_on > today:
+            raise StockError("The day the stock arrived can't be in the future.")
+        if bill_date and received_on < bill_date:
+            raise StockError("The stock can't have arrived before the date on the bill.")
+        if received_on < EARLIEST_OP.date():
+            raise StockError("The day the stock arrived is too far back.")
+        if received_on < today:
+            noon = datetime(received_on.year, received_on.month, received_on.day, 12, tzinfo=IST)
+            received_at = noon.astimezone(timezone.utc)
     made = []
     for number, line in enumerate(lines, start=1):
         label = f"Item {number}"

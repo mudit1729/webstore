@@ -29,6 +29,7 @@ from app.models.stock import (
     SupplierBill,
 )
 from app.services.stock_service import (
+    EARLIEST_OP,
     IST,
     PAYMENTS,
     UNSOLD_DAYS,
@@ -74,13 +75,20 @@ def month_bounds(year: int, month: int) -> tuple[datetime, datetime, date, date]
 
 
 def available_months() -> list[dict]:
-    """Every month from the first sale or piece to this one, newest first."""
+    """Every month from the first sale, piece or supplier bill to this one, newest first."""
     today = utcnow().astimezone(IST).date()
     firsts = [
         db.session.query(func.min(Sale.sold_at)).scalar(),
         db.session.query(func.min(Piece.received_at)).scalar(),
     ]
     firsts = [ist_day(dt) for dt in firsts if dt is not None]
+    # A bill dated in an earlier month than its stock was added still has GST
+    # credit in that month.
+    first_bill = (
+        db.session.query(func.min(SupplierBill.bill_date)).filter(SupplierBill.status == "SAVED").scalar()
+    )
+    if first_bill and EARLIEST_OP.date() <= first_bill <= today:  # not a mistyped year
+        firsts.append(first_bill)
     year, month = (min(firsts).year, min(firsts).month) if firsts else (today.year, today.month)
     months = []
     while (year, month) <= (today.year, today.month) and len(months) < 120:
