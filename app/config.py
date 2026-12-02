@@ -57,6 +57,10 @@ class Config:
     # The phone stays signed in for PERMANENT_SESSION_LIFETIME; changing the
     # password signs every phone out.
     STOCK_PASSWORD = os.environ.get("STOCK_PASSWORD", "")
+    # Master view (inventory, exhibitions, counts, profit and GST) asks for this
+    # second, owner-only password. It must differ from STOCK_PASSWORD; until it
+    # is set, Master stays shut and workers keep Record and Sale.
+    STOCK_OWNER_PASSWORD = os.environ.get("STOCK_OWNER_PASSWORD", "")
     GEMINI_BILL_MODEL = os.environ.get("GEMINI_BILL_MODEL", "gemini-2.5-flash")
     PERMANENT_SESSION_LIFETIME = timedelta(days=120)
 

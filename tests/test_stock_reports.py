@@ -13,6 +13,7 @@ from app.services import stock_reports as reports
 from app.services import stock_service as stock
 
 PASSWORD = "shop-password-for-report-tests"
+OWNER = "owner-password-for-report-tests"
 IST = stock.IST
 
 
@@ -25,6 +26,7 @@ def app(tmp_path_factory):
         REDIS_URL = ""
         APP_URL = "http://localhost:5000"
         STOCK_PASSWORD = PASSWORD
+        STOCK_OWNER_PASSWORD = OWNER
         GEMINI_API_KEY = ""
 
     config_map["report-test"] = ReportTestConfig
@@ -190,6 +192,13 @@ def test_dashboard_over_http(app):
     assert client.get("/stock/api/reports/month").status_code == 401
     assert client.get("/stock/reports/sales-2026-10.csv").status_code == 302
     assert client.post("/stock/login", data={"password": PASSWORD}).status_code == 302
+    # The shop password alone doesn't open the owner's figures.
+    assert client.get("/stock/dashboard").headers["Location"].startswith("/stock/unlock")
+    assert client.get("/stock/api/reports/month").status_code == 403
+    assert client.get("/stock/reports/sales-2026-10.csv").status_code == 302
+    assert client.post("/stock/unlock", data={"password": PASSWORD, "next": "/stock/dashboard"}).status_code == 401
+    unlocked = client.post("/stock/unlock", data={"password": OWNER, "next": "/stock/dashboard"})
+    assert unlocked.status_code == 302 and unlocked.headers["Location"] == "/stock/dashboard"
 
     page = client.get("/stock/dashboard")
     assert page.status_code == 200 and "dashboard.js" in page.text

@@ -15,6 +15,7 @@ from app.services.bill_reader import normalise
 from app.services.labels import code128_modules, format_inr, label_svg
 
 PASSWORD = "shop-password-for-tests"
+OWNER = "owner-password-for-tests"
 BASE = "http://localhost:5000"
 
 
@@ -27,6 +28,7 @@ def app(tmp_path_factory):
         REDIS_URL = ""
         APP_URL = BASE
         STOCK_PASSWORD = PASSWORD
+        STOCK_OWNER_PASSWORD = OWNER
         GEMINI_API_KEY = ""
 
     config_map["stock-test"] = StockTestConfig
@@ -228,8 +230,26 @@ def test_tags_and_photo_publish(ctx):
 def test_home_stats(ctx):
     make_bill()
     home = stock.home_stats()
-    assert home["in_stock"] > 0 and home["stock_cost_paise"] > 0
+    assert home["in_stock"] > 0 and home["stock_cost_paise"] > 0 and "margin_today_paise" in home
     assert {a["kind"] for a in home["attention"]} >= {"tags", "photo"}
+    worker = stock.home_stats(owner=False)
+    assert "stock_cost_paise" not in worker and "margin_today_paise" not in worker
+    assert {a["kind"] for a in worker["attention"]} <= stock.WORKER_ATTENTION
+
+
+def test_phone_stock_list_has_no_costs(ctx):
+    make_bill()
+    payload = stock.sync_payload(None)
+    assert payload["pieces"] and all("k" not in p for p in payload["pieces"])
+    assert all("stall_fee_paise" not in e for e in payload["exhibitions"])
+
+
+def test_tags_op_marks_tags_printed(ctx):
+    saved = make_bill()
+    result = stock.apply_op({"ref": "tags-op-" + stock.secrets.token_hex(4), "kind": "tags", "codes": saved["codes"] + ["D-99999-1"]})
+    assert result["ok"] and result["printed"] == len(saved["codes"])
+    assert result["problems"] == ["D-99999-1 is not in the stock list."]
+    assert all(p.tag_printed_at for p in Piece.query.filter(Piece.code.in_(saved["codes"])))
 
 
 def test_seed_demo_keeps_stock(app):
@@ -254,6 +274,12 @@ def client(app):
 def login(client):
     response = client.post("/stock/login", data={"password": PASSWORD})
     assert response.status_code == 302
+
+
+def unlock(client):
+    response = client.post("/stock/api/owner/unlock", json={"password": OWNER}, headers={"X-Stock-App": "1"})
+    assert response.status_code == 200, response.json
+    return response.json
 
 
 def test_pages_need_sign_in(client):
@@ -291,7 +317,10 @@ def test_api_flow_over_http(client, app):
     result = ops.json["results"][0]
     assert result["ok"], result
 
-    client.post("/stock/api/shop", headers=headers, json={"name": "Rangoli Boutique", "gstin": "36ABCDE1234F1Z5", "address": "Hyderabad"})
+    shop = {"name": "Rangoli Boutique", "gstin": "36ABCDE1234F1Z5", "address": "Hyderabad"}
+    assert client.post("/stock/api/shop", headers=headers, json=shop).status_code == 403  # owner only
+    unlock(client)
+    assert client.post("/stock/api/shop", headers=headers, json=shop).status_code == 200
     token = result["sale"]["bill_url"].rsplit("/", 1)[1]
     page = app.test_client().get(f"/bill/{token}")  # public, no sign-in
     assert page.status_code == 200
@@ -305,3 +334,95 @@ def test_api_flow_over_http(client, app):
     bad_photo = client.post(f"/stock/api/products/{saved.json['products'][0]['dress_id']}/photo", headers=headers,
                             data={"photo": (io.BytesIO(b"not a photo"), "x.jpg")}, content_type="multipart/form-data")
     assert bad_photo.status_code == 400
+
+
+# ── the owner's lock on Master ─────────────────────────────────────────
+def test_master_needs_the_owner_password(app):
+    client = app.test_client()
+    login(client)
+    headers = {"X-Stock-App": "1"}
+    status = client.get("/stock/api/owner").json
+    assert status == {"setup": "ready", "unlocked": False, "idle_minutes": 10}
+    for path in ("/stock/api/master", "/stock/api/exhibitions", "/stock/api/reports/pieces"):
+        locked = client.get(path)
+        assert locked.status_code == 403 and locked.json["error"] == "owner_locked", path
+    assert client.post("/stock/api/locations", headers=headers, json={"name": "Rack 9"}).status_code == 403
+    assert client.get("/stock/api/home").status_code == 200  # workers' figures stay open
+    assert "stock_cost_paise" not in client.get("/stock/api/home").json
+
+    wrong = client.post("/stock/api/owner/unlock", headers=headers, json={"password": PASSWORD})
+    assert wrong.status_code == 400  # the shop password is not the owner's
+    info = unlock(client)
+    assert info["unlocked"] and info["grant"]
+    master = client.get("/stock/api/master")
+    assert master.status_code == 200 and "stock_cost_paise" in master.json and "margin_today_paise" in master.json
+    assert client.get("/stock/api/exhibitions").status_code == 200
+
+    client.post("/stock/api/owner/lock", headers=headers, json={})
+    assert client.get("/stock/api/master").status_code == 403
+
+
+def test_master_locks_after_ten_idle_minutes(app):
+    client = app.test_client()
+    login(client)
+    unlock(client)
+    with client.session_transaction() as sess:
+        sess["stock_owner_until"] = sess["stock_owner_until"] - 11 * 60
+    assert client.get("/stock/api/master").status_code == 403
+    assert client.get("/stock/api/owner").json["unlocked"] is False
+
+    unlock(client)
+    with client.session_transaction() as sess:
+        before = sess["stock_owner_until"] = sess["stock_owner_until"] - 5 * 60
+    client.get("/stock/api/master", headers={"X-Stock-Background": "1"})  # a refresh doesn't keep it open
+    with client.session_transaction() as sess:
+        assert sess["stock_owner_until"] == before
+    client.get("/stock/api/master")  # using it does
+    with client.session_transaction() as sess:
+        assert sess["stock_owner_until"] > before + 4 * 60
+
+
+def test_counts_and_moves_need_the_owner(app):
+    with app.app_context():
+        saved = make_bill()
+        rack = StockLocation.query.filter(StockLocation.kind != "EXHIBITION").first().id
+    client = app.test_client()
+    login(client)
+    headers = {"X-Stock-App": "1"}
+
+    def send(op):
+        return client.post("/stock/api/ops", headers=headers, json={"ops": [op]}).json["results"][0]
+
+    move = {"ref": "move-" + stock.secrets.token_hex(6), "kind": "move", "to_location_id": rack, "codes": saved["codes"][:1]}
+    refused = send(move)
+    assert not refused["ok"] and "owner" in refused["error"]
+    assert send({**move, "grant": "123.abc"})["ok"] is False  # a made-up grant
+
+    grant = unlock(client)["grant"]
+    client.post("/stock/api/owner/lock", headers=headers, json={})
+    # Queued while Master was open, sent after it locked: still saved.
+    assert send({**move, "grant": grant})["ok"] is True
+
+    old = f"{int(grant.split('.')[0]) - 8 * 24 * 3600}"
+    with app.test_request_context():
+        from app.blueprints.stock.views import _grant_for, grant_ok
+        assert grant_ok(_grant_for(int(old))) is False  # more than a week old
+
+    sale = {"ref": "sale-" + stock.secrets.token_hex(6), "kind": "sale", "payment": "CASH", "items": [{"code": saved["codes"][1]}]}
+    assert send(sale)["ok"] is True  # workers sell without the owner
+
+
+def test_master_stays_shut_without_an_owner_password(app):
+    app.config["STOCK_OWNER_PASSWORD"] = ""
+    try:
+        client = app.test_client()
+        login(client)
+        assert client.get("/stock/api/owner").json["setup"] == "missing"
+        refused = client.post("/stock/api/owner/unlock", headers={"X-Stock-App": "1"}, json={"password": ""})
+        assert refused.status_code == 409
+        assert client.get("/stock/api/master").status_code == 403
+        app.config["STOCK_OWNER_PASSWORD"] = PASSWORD  # the same as the shop password: refused too
+        assert client.get("/stock/api/owner").json["setup"] == "same"
+        assert client.post("/stock/api/owner/unlock", headers={"X-Stock-App": "1"}, json={"password": PASSWORD}).status_code == 409
+    finally:
+        app.config["STOCK_OWNER_PASSWORD"] = OWNER

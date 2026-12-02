@@ -6,6 +6,7 @@ const SHELL = [
   '/stock',
   '/static/stock/app.css?v={{ version }}',
   '/static/stock/app.js?v={{ version }}',
+  '/static/stock/bt-print.js?v={{ version }}',
   '/static/stock/icon-192.png',
   '/static/favicon.svg',
 ];

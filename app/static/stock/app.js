@@ -1,12 +1,23 @@
 /* Rangoli Stock — the shop's phone app.
  *
+ * Three views:
+ *   Record (workers)  a supplier bill becomes pieces, and their tags print on
+ *                     a Bluetooth label printer (bt-print.js).
+ *   Sale (workers)    scan the tags, take payment, send the bill on WhatsApp.
+ *   Master (owner)    inventory, exhibitions, stock counts and the figures,
+ *                     behind a second, owner-only password that locks again
+ *                     after 10 idle minutes or when the phone leaves Master.
+ *
  * Plain JavaScript, no build step. The phone keeps its own copy of the stock
- * list, so scanning works with no signal. Every change (a sale, pieces moved,
- * a rack counted) goes into an outbox with its own reference and is sent when
- * there is a connection; the server applies each one once.
+ * list (without costs), so scanning works with no signal. Every change (a
+ * sale, pieces moved, a rack counted, tags printed) goes into an outbox with
+ * its own reference and is sent when there is a connection; the server
+ * applies each one once.
  */
 (() => {
   'use strict';
+
+  const RP = window.RangoliPrinter || { supported: false, state: { status: 'idle' }, settings: { dpi: 203 }, onChange: () => {} };
 
   // ── storage ─────────────────────────────────────────────────────────
   const PREFIX = 'rs1:';
@@ -19,6 +30,9 @@
     },
     set(key, value) {
       try { localStorage.setItem(PREFIX + key, JSON.stringify(value)); } catch (e) { /* private mode or full */ }
+    },
+    drop(key) {
+      try { localStorage.removeItem(PREFIX + key); } catch (e) { /* no storage */ }
     },
   };
 
@@ -37,6 +51,8 @@
   // GST on clothing: 5% when the piece is ₹2,500 or less before GST, else 18%.
   const gstRate = (paise) => (paise * 100 <= 250000 * 105 ? 5 : 18);
   const gstPart = (paise, rate) => paise - Math.round((paise * 100) / (100 + rate));
+  // Same as the server's suggest_price: about 1.8 × cost, rounded up to ₹100.
+  const suggestPrice = (costPaise) => Math.ceil((costPaise * 1.8) / 10000) * 10000;
   const count = (n, one, many) => `${(n || 0).toLocaleString('en-IN')} ${n === 1 ? one : (many || one + 's')}`;
   const newRef = () => {
     if (window.crypto && crypto.randomUUID) return crypto.randomUUID().replace(/-/g, '');
@@ -48,6 +64,7 @@
   const todayIST = () => istDate(Date.now());
   const fmtDay = (d, opts) => new Date(d).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', ...opts });
   const fmtTime = (d) => new Date(d).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit' });
+  const fmtBillDate = (d) => (d ? fmtDay(d + 'T12:00:00+05:30', { day: 'numeric', month: 'short', year: 'numeric' }) : '');
   const digits = (s) => String(s || '').replace(/\D/g, '');
 
   function normCode(raw) {
@@ -57,24 +74,31 @@
     return code;
   }
 
+  const svg = (d, w = 1.8) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
   const ICON = {
-    back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>',
-    sell: '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8V5h3M17 5h3v3M20 16v3h-3M7 19H4v-3M8 9v6M11 9v6M14 9v6M17 9v6"/></svg>',
-    add: '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M12.5 11v7M9 14.5h7"/></svg>',
-    show: '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10l9-6 9 6M5 10v10h14V10M9 20v-5h6v5"/></svg>',
-    count: '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6v3H9zM7 4.5H5V21h14V4.5h-2M9 13l2 2 4-4"/></svg>',
-    camera: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>',
-    check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+    back: svg('<path d="M15 18l-6-6 6-6"/>', 2),
+    chevron: svg('<path d="M9 6l6 6-6 6"/>', 2),
+    camera: svg('<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>'),
+    check: svg('<path d="M5 12.5l4.5 4.5L19 7.5"/>', 2.4),
+    lock: svg('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>', 2),
+    unlock: svg('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 7.6-1.8"/>', 2),
+    doc: svg('<path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 12h7M9 16h5"/>'),
+    printer: svg('<path d="M7 9V3h10v6M7 17H4v-7h16v7h-3"/><path d="M7 14h10v7H7z"/>'),
+    bluetooth: svg('<path d="M7 7l10 10-5 5V2l5 5L7 17"/>', 2),
+    list: svg('<path d="M4 6h16M4 12h16M4 18h10"/>'),
+    show: svg('<path d="M3 10l9-6 9 6M5 10v10h14V10M9 20v-5h6v5"/>'),
+    count: svg('<path d="M9 3h6v3H9zM7 4.5H5V21h14V4.5h-2M9 13l2 2 4-4"/>'),
+    chart: svg('<path d="M5 20V11M12 20V5M19 20v-7M3 20h18"/>'),
   };
 
   // ── state ───────────────────────────────────────────────────────────
   const freshSell = () => ({ items: [], phone: '', payment: 'CARD', where: null, done: null });
   const S = {
-    pieces: store.get('pieces', {}),        // code → piece (c, d, t, s, p, k, st, l, tag)
+    pieces: store.get('pieces', {}),        // code → piece (c, d, t, s, p, st, l, tag); no cost
     locations: store.get('locations', []),
     exhibitions: store.get('exhibitions', []),
     since: store.get('since', null),
-    home: store.get('home', null),
+    home: store.get('home', null),          // today's sales and Record jobs
     outbox: store.get('outbox', []),        // changes waiting to be sent
     notes: store.get('notes', []),          // problems reported back by the server
     sales: store.get('sales', {}),          // op ref → saved sale (bill number, link)
@@ -82,10 +106,14 @@
     count: store.get('count', null),
     scan: store.get('scan', null),
     bill: store.get('bill', null),
-    tags: store.get('tags', null),
-    exList: store.get('exList', []),
-    exDetail: store.get('exDetail', {}),
+    tags: store.get('tags', null),          // { codes, preview, stage: list | check | done, via }
     shop: store.get('shop', null),
+    owner: store.get('owner', null),        // { setup, unlocked, until, grant }
+    // The owner's figures stay in memory only, never on the phone's storage.
+    master: null,
+    exList: [],
+    exDetail: {},
+    inv: { q: '', status: 'IN_STOCK', data: null, loading: false, error: '' },
     printer: null,
     online: navigator.onLine !== false,
     busy: false,
@@ -93,20 +121,86 @@
   };
   const save = (...keys) => keys.forEach((k) => store.set(k, S[k]));
 
+  // Earlier versions kept costs and show figures on the phone. Workers'
+  // phones don't any more.
+  Object.values(S.pieces).forEach((p) => { delete p.k; });
+  if (S.home) delete S.home.stock_cost_paise;
+  store.drop('exList');
+  store.drop('exDetail');
+  if (S.tags && !S.tags.stage) S.tags.stage = S.tags.sent ? 'done' : 'list';
+  save('pieces', 'home', 'tags');
+
   const loc = (id) => S.locations.find((l) => l.id === id);
   const locName = (id) => (loc(id) ? loc(id).name : 'no place yet');
   const shelfPlaces = () => S.locations.filter((l) => l.kind !== 'EXHIBITION' && l.active);
   const openShows = () => S.exhibitions.filter((e) => e.status === 'OPEN');
   const showByLocation = (id) => S.exhibitions.find((e) => e.location_id === id);
   const pieceLine = (p) => [p.t, p.s ? `size ${p.s}` : ''].filter(Boolean).join(' · ');
+  const labelFor = (p) => ({ code: p.c, title: p.t, size: p.s, price_paise: p.p });
+
+  // ── the owner's lock on Master ────────────────────────────────────────
+  const OWNER_IDLE = 10 * 60e3;
+  const OWNER_OPS = new Set(['move', 'count']);
+  let lastPing = 0;
+  let ownerSaveTimer = null;
+  const ownerOpen = () => !!(S.owner && S.owner.unlocked && S.owner.until > Date.now());
+
+  function forgetOwnerData() {
+    S.master = null;
+    S.exList = [];
+    S.exDetail = {};
+    S.inv.data = null;
+  }
+
+  function setOwner(info) {
+    if (info && info.unlocked) {
+      S.owner = { setup: info.setup, unlocked: true, until: Date.now() + (info.idle_minutes || 10) * 60e3, grant: info.grant };
+      lastPing = Date.now();
+    } else {
+      S.owner = { setup: (info && info.setup) || (S.owner && S.owner.setup) || null, unlocked: false };
+      forgetOwnerData();
+    }
+    save('owner');
+  }
+
+  function lockOwner(tellServer) {
+    const was = S.owner && S.owner.unlocked;
+    setOwner(null);
+    S.ui.ownerError = '';
+    if (was && tellServer && S.online) api('/stock/api/owner/lock', { method: 'POST', json: {} }).catch(() => {});
+  }
+
+  // Using Master keeps it open. Scanning a rack doesn't call the server, so
+  // tell it every couple of minutes that the owner is still here.
+  function touchOwner() {
+    if (!ownerOpen()) return;
+    const now = Date.now();
+    S.owner.until = now + OWNER_IDLE;
+    if (now - lastPing > 120e3 && S.online) {
+      lastPing = now;
+      api('/stock/api/owner?touch=1').then((info) => {
+        if (!info.unlocked) { setOwner(info); render(); }
+      }).catch(() => {});
+    }
+    clearTimeout(ownerSaveTimer);
+    ownerSaveTimer = setTimeout(() => save('owner'), 1000);
+  }
+
+  function checkIdle() {
+    if (S.owner && S.owner.unlocked && !ownerOpen()) {
+      lockOwner(true);
+      if (viewOf(route()) === 'master') { render(); toast('Master locked after 10 minutes without use.'); }
+    }
+  }
 
   // ── network ─────────────────────────────────────────────────────────
   class ApiError extends Error {
     constructor(message, status) { super(message); this.status = status; }
   }
 
-  async function api(path, { method = 'GET', json, form } = {}) {
+  async function api(path, { method = 'GET', json, form, background } = {}) {
     const headers = { 'X-Stock-App': '1' };
+    if (background) headers['X-Stock-Background'] = '1'; // a refresh, not the owner using Master
     let body;
     if (json !== undefined) { headers['Content-Type'] = 'application/json'; body = JSON.stringify(json); }
     if (form) body = form;
@@ -123,6 +217,12 @@
     if (res.status === 401) {
       location.href = '/stock/login?next=/stock';
       throw new ApiError('Signed out', 401);
+    }
+    if (res.status === 403 && data.error === 'owner_locked') {
+      const was = S.owner && S.owner.unlocked;
+      setOwner(data.owner || null);
+      if (was && viewOf(route()) === 'master') render();
+      throw new ApiError('Master is locked. Unlock it again.', 403);
     }
     if (!res.ok) throw new ApiError(data.error || `Something went wrong (${res.status}).`, res.status);
     return data;
@@ -143,10 +243,15 @@
         if (p.l === op.location_id && p.st === 'IN_STOCK' && !seen.has(p.c)) p.st = 'MISSING';
       });
       op.codes.forEach((c) => { const p = S.pieces[c]; if (p && p.st !== 'SOLD') { p.l = op.location_id; p.st = 'IN_STOCK'; } });
+    } else if (op.kind === 'tags') {
+      op.codes.forEach((c) => { const p = S.pieces[c]; if (p) p.tag = true; });
     }
   }
 
   function queue(op) {
+    // A count or show scan the owner made can still be saved after Master
+    // locks (say, the phone was offline at the venue).
+    if (OWNER_OPS.has(op.kind) && S.owner && S.owner.grant) op.grant = S.owner.grant;
     S.outbox.push(op);
     applyLocal(op);
     save('outbox', 'pieces');
@@ -175,9 +280,9 @@
           if (r.kind === 'sale') S.sales[r.ref] = r.ok ? r.sale : { failed: r.error };
           if (!r.ok) {
             failed = true;
-            S.notes.unshift({ id: r.ref, kind: 'bad', title: noteTitle(r, false), detail: r.error });
+            S.notes.unshift({ id: r.ref, op: r.kind, kind: 'bad', title: noteTitle(r, false), detail: r.error });
           } else if (r.problems && r.problems.length) {
-            S.notes.unshift({ id: r.ref, kind: 'warn', title: noteTitle(r, true), detail: r.problems.join(' ') });
+            S.notes.unshift({ id: r.ref, op: r.kind, kind: 'warn', title: noteTitle(r, true), detail: r.problems.join(' ') });
           }
         });
         S.outbox = S.outbox.filter((op) => !done.has(op.ref));
@@ -197,7 +302,7 @@
   }
 
   function noteTitle(r, ok) {
-    const what = { sale: 'Sale', move: 'Moving pieces', count: 'Stock count' }[r.kind] || 'A change';
+    const what = { sale: 'Sale', move: 'Moving pieces', count: 'Stock count', tags: 'Printed tags' }[r.kind] || 'A change';
     if (r.kind === 'sale' && ok && r.sale) return `Sale ${r.sale.bill_no}: check these`;
     if (r.kind === 'count' && ok) return `Count of ${r.location}: check these`;
     return ok ? `${what}: check these` : `${what} was not saved`;
@@ -225,7 +330,11 @@
     const failed = await flush();
     try {
       await pull(full || failed);
-      if (home) { S.home = await api('/stock/api/home'); save('home'); }
+      if (home) {
+        S.home = await api('/stock/api/home');
+        save('home');
+        if (viewOf(route()) === 'master' && ownerOpen()) S.master = await api('/stock/api/master', { background: true });
+      }
     } catch (e) { /* offline: keep what we have */ }
     paintStatus();
     if (!busyTyping()) render();
@@ -237,7 +346,7 @@
     const el = document.activeElement;
     if (el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && el.id !== 'scan-input') return true;
     const screen = route();
-    return (screen === 'exhibitions' && S.ui.newEx) || screen === 'more';
+    return (screen === 'exhibitions' && S.ui.newEx) || screen === 'settings';
   }
 
   // ── feedback ────────────────────────────────────────────────────────
@@ -273,7 +382,7 @@
     if (!S.online && waiting) return `<button class="chip offline" id="status" data-act="sync"><span class="dot"></span>Offline · ${waiting} waiting</button>`;
     if (!S.online) return '<span class="chip offline" id="status"><span class="dot"></span>Offline</span>';
     if (S.busy) return '<span class="chip waiting" id="status"><span class="dot"></span>Sending…</span>';
-    if (waiting) return `<button class="chip waiting" id="status" data-act="sync"><span class="dot"></span>${waiting} waiting to send</button>`;
+    if (waiting) return `<button class="chip waiting" id="status" data-act="sync"><span class="dot"></span>${waiting} waiting</button>`;
     return '<span class="chip" id="status"><span class="dot"></span>All saved</span>';
   }
 
@@ -283,195 +392,160 @@
   }
 
   // ── routing ─────────────────────────────────────────────────────────
-  const route = () => (location.hash || '#home').slice(1);
-  const go = (name) => { if (route() === name) render(); else location.hash = name; };
+  const ROUTE_VIEW = {
+    record: 'record', tags: 'record', photos: 'record',
+    sale: 'sale',
+    master: 'master', inventory: 'master', exhibitions: 'master', scan: 'master', count: 'master', settings: 'master',
+  };
+  const LEGACY = { home: null, sell: 'sale', add: 'record', more: 'settings' };
+  const isRoute = (name) => name in ROUTE_VIEW || /^exhibition-\d+$/.test(name);
+  const viewOf = (name) => ROUTE_VIEW[name] || 'master';
+  const tagsWaiting = () => !!(S.tags && S.tags.codes && S.tags.codes.length && S.tags.stage !== 'done');
+  const entryFor = (view) => (view === 'record' ? (tagsWaiting() && !S.bill ? 'tags' : 'record') : view);
 
-  function header(title, sub, backTo = 'home') {
-    return `<header class="top"><div class="title">
-      <button class="back" data-act="go" data-to="${esc(backTo)}">${ICON.back}Back</button>
-      <h1 class="screen-title">${esc(title)}</h1>${sub ? `<span class="small muted">${sub}</span>` : ''}
-    </div>${statusChip()}</header>`;
+  function route() {
+    const raw = (location.hash || '').slice(1);
+    if (isRoute(raw)) return raw;
+    if (LEGACY[raw]) return LEGACY[raw];
+    return entryFor(store.get('lastView', 'sale'));
+  }
+  const go = (name) => { if ((location.hash || '').slice(1) === name) render(); else location.hash = name; };
+
+  // ── shared pieces of a screen ─────────────────────────────────────────
+  function switcher(view) {
+    const tab = (id, label, icon) => `<button type="button" class="vtab vtab-${id}" data-act="view" data-to="${id}"${view === id ? ' aria-current="page"' : ''}>${icon || ''}${label}</button>`;
+    return `<nav class="views" aria-label="Views">${tab('record', 'Record')}${tab('sale', 'Sale')}${tab('master', 'Master', ownerOpen() ? ICON.unlock : ICON.lock)}</nav>`;
   }
 
-  function scanBox(placeholder) {
+  // sub is HTML: callers escape what goes in it.
+  function topBar(title, { sub = '', back = '', right = '' } = {}) {
+    return `<header class="top">
+      <div class="title">${back ? `<button class="back" data-act="go" data-to="${esc(back)}" aria-label="Back">${ICON.back}</button>` : ''}
+        <div class="title-text"><h1 class="screen-title">${esc(title)}</h1>${sub ? `<span class="small muted">${sub}</span>` : ''}</div></div>
+      <div class="top-right">${right}${statusChip()}</div></header>`;
+  }
+
+  function steps(current) {
+    const names = ['Bill photo', 'Check the lines', 'Print tags'];
+    return `<ol class="steps" aria-label="Steps">${names.map((name, i) => `<li class="${i < current ? 'done' : ''}"${i === current - 1 ? ' aria-current="step"' : ''}><span></span>${name}</li>`).join('')}</ol>`;
+  }
+
+  function scanBox(placeholder, big) {
     const camera = 'BarcodeDetector' in window
       ? `<button type="button" class="icon-btn" data-act="camera" aria-label="Scan with the camera">${ICON.camera}</button>` : '';
-    return `<form class="scan" data-form="scan" autocomplete="off">
+    return `<form class="scan${big ? ' big' : ''}" data-form="scan" autocomplete="off">
       <input id="scan-input" type="text" inputmode="text" enterkeyhint="go" autocapitalize="characters" spellcheck="false"
         placeholder="${esc(placeholder || 'Scan a tag, or type its code')}" aria-label="Tag code">
       ${camera}
     </form>`;
   }
 
-  // ── screens ─────────────────────────────────────────────────────────
+  function listRow({ act, to, href, title, detail, dot }) {
+    const inner = `${dot ? `<span class="dot dot-${dot}" aria-hidden="true"></span>` : ''}
+      <span class="what"><strong>${esc(title)}</strong>${detail ? `<span class="small muted">${esc(detail)}</span>` : ''}</span>`;
+    if (href) return `<a class="list-row" href="${esc(href)}">${inner}${ICON.chevron}</a>`;
+    if (act) return `<button type="button" class="list-row" data-act="${esc(act)}"${to ? ` data-to="${esc(to)}"` : ''}>${inner}${ICON.chevron}</button>`;
+    return `<div class="list-row">${inner}</div>`;
+  }
+
+  const alertBox = (kind, title, detail, extra = '') => `<div class="alert ${kind}"><span class="bar"></span>
+    <span class="what"><strong>${esc(title)}</strong>${detail ? `<span class="small">${esc(detail)}</span>` : ''}</span>${extra}</div>`;
+
+  // Problems the server sent back, shown in the view they belong to.
+  function notesFor(view) {
+    const mine = { sale: ['sale'], record: ['tags'], master: ['move', 'count', undefined] }[view] || [];
+    const list = S.notes.filter((n) => mine.includes(n.op));
+    if (!list.length) return '';
+    return `<section class="stack tight" aria-label="Problems">${list.map((n) => alertBox(n.kind === 'bad' ? 'bad' : 'warn', n.title, n.detail,
+      `<button class="remove" data-act="dismiss" data-id="${esc(n.id)}" aria-label="Dismiss">×</button>`)).join('')}</section>`;
+  }
+
+  // Today's sales, counting ones still waiting to be sent.
+  function todayTotals() {
+    const home = S.home && S.home.today === todayIST() ? S.home : null;
+    const pending = S.outbox.filter((op) => op.kind === 'sale' && istDate(op.at) === todayIST());
+    const pendingPaise = pending.reduce((sum, op) => sum + op.items.reduce((s, i) => s + i.price_paise, 0), 0);
+    const pendingPieces = pending.reduce((sum, op) => sum + op.items.length, 0);
+    return {
+      home,
+      pending,
+      bills: (home ? home.bills_today || 0 : 0) + pending.length,
+      paise: (home ? home.sold_today_paise : 0) + pendingPaise,
+      pieces: (home ? home.sold_today_pieces : 0) + pendingPieces,
+    };
+  }
+
+  // ── Record: step 1, the bill photo ────────────────────────────────────
   const SCREENS = {};
 
-  SCREENS.home = () => {
-    const stock = Object.values(S.pieces).filter((p) => p.st === 'IN_STOCK');
-    const stockCost = stock.reduce((sum, p) => sum + (p.k || 0), 0);
-    const home = S.home && S.home.today === todayIST() ? S.home : null;
-    const pendingSales = S.outbox.filter((op) => op.kind === 'sale' && istDate(op.at) === todayIST());
-    const pendingTotal = pendingSales.reduce((sum, op) => sum + op.items.reduce((s, i) => s + i.price_paise, 0), 0);
-    const pendingPieces = pendingSales.reduce((sum, op) => sum + op.items.length, 0);
-    const soldPaise = (home ? home.sold_today_paise : 0) + pendingTotal;
-    const soldPieces = (home ? home.sold_today_pieces : 0) + pendingPieces;
-    const shows = openShows();
-    const where = shows.length ? shows.map((e) => e.name).join(', ') : 'Shop';
-
-    const attention = [];
-    S.notes.forEach((n) => attention.push(`<div class="alert ${n.kind === 'bad' ? 'bad' : 'warn'}"><span class="bar"></span>
-      <span class="what"><strong>${esc(n.title)}</strong><span class="small">${esc(n.detail)}</span></span>
-      <button class="remove" data-act="dismiss" data-id="${esc(n.id)}" aria-label="Dismiss">×</button></div>`));
-    ((home || S.home || {}).attention || []).forEach((a) => {
-      const target = { exhibition: `exhibition-${a.exhibition_id}`, missing: 'count', tags: 'tags', photo: 'photos' }[a.kind];
-      const inner = `<span class="bar"></span><span class="what"><strong>${esc(a.title)}</strong><span class="small muted">${esc(a.detail)}</span></span>`;
-      attention.push(target
-        ? `<button class="alert ${a.kind === 'missing' ? 'bad' : 'warn'}" data-act="go" data-to="${target}">${inner}</button>`
-        : `<div class="alert">${inner}</div>`);
-    });
-
-    const sold = [];
-    pendingSales.forEach((op) => op.items.forEach((i) => {
-      const p = S.pieces[i.code] || {};
-      sold.push(`<div class="item"><span class="what"><span><span class="code">${esc(i.code)}</span> ${esc(p.t || '')}</span>
-        <span class="small muted">${esc({ CARD: 'Card', UPI: 'Google Pay', CASH: 'Cash' }[op.payment])} · waiting to send</span></span>
-        <span class="price">${inr(i.price_paise)}</span></div>`);
-    }));
-    ((home && home.sold_today) || []).forEach((i) => sold.push(`<div class="item"><span class="what">
-      <span><span class="code">${esc(i.code)}</span> ${esc(i.title)}</span><span class="small muted">${esc(i.payment_label)} · ${esc(i.bill_no)}</span></span>
-      <span class="price">${inr(i.price_paise)}</span></div>`));
-
-    return `<section class="screen">
-      <header class="top"><div class="title"><h1 class="brand">Rangoli Stock</h1>
-        <span class="small muted">${esc(fmtDay(Date.now(), { weekday: 'long', day: 'numeric', month: 'short' }))} · ${esc(where)}</span></div>
-        ${statusChip()}</header>
-      <section class="card stats" aria-label="Today">
-        <div><span class="section-title">Sold today</span><span class="big">${inr(soldPaise)}</span><span class="small muted">${count(soldPieces, 'piece')}</span></div>
-        <div><span class="section-title">In stock</span><span class="big">${stock.length.toLocaleString('en-IN')}</span><span class="small muted">pieces, ${inrShort(stockCost)} at cost</span></div>
-      </section>
-      <nav class="tiles" aria-label="Tasks">
-        <button class="tile primary" data-act="go" data-to="sell">${ICON.sell}<span><strong>Sell</strong><span>Scan tags, send the bill</span></span></button>
-        <button class="tile" data-act="go" data-to="add">${ICON.add}<span><strong>Add stock</strong><span>From a supplier bill</span></span></button>
-        <button class="tile" data-act="go" data-to="exhibitions">${ICON.show}<span><strong>Exhibition</strong><span>Pieces out and back</span></span></button>
-        <button class="tile" data-act="go" data-to="count">${ICON.count}<span><strong>Count stock</strong><span>Scan one rack</span></span></button>
-      </nav>
-      <nav class="links" aria-label="More">
-        <button data-act="go" data-to="tags">Print tags</button>
-        <button data-act="go" data-to="photos">Website photos</button>
-        <button data-act="go" data-to="more">Shop settings</button>
-      </nav>
-      ${attention.length ? `<section class="stack" aria-labelledby="attn"><h2 class="section-title" id="attn">Needs attention</h2>${attention.join('')}</section>` : ''}
-      <section class="stack" aria-labelledby="sold-h"><h2 class="section-title" id="sold-h">Sold today</h2>
-        ${sold.length ? `<div class="list">${sold.join('')}</div>` : '<p class="muted">No sales yet today.</p>'}</section>
-    </section>`;
-  };
-
-  // Sell ---------------------------------------------------------------
-  function saleTotals(items) {
-    let total = 0; let g5 = 0; let g18 = 0;
-    items.forEach((i) => {
-      const rate = gstRate(i.price);
-      const gst = gstPart(i.price, rate);
-      total += i.price;
-      if (rate === 18) g18 += gst; else g5 += gst;
-    });
-    const parts = [];
-    if (g18) parts.push('18%: ' + inr(g18));
-    if (g5) parts.push('5%: ' + inr(g5));
-    return { total, line: total ? `Includes GST of ${inr(g5 + g18)} (${parts.join(' · ')})` : 'Scan a tag to start' };
-  }
-
-  SCREENS.sell = () => {
-    const sale = S.sell;
-    if (sale.done) return sellDone(sale.done);
-    const shows = openShows();
-    const wherePicks = shows.length ? `<div class="stack"><span class="section-title">Selling at</span><div class="picks">
-      <button class="pick" data-act="where" data-id="" aria-pressed="${sale.where == null}">Shop</button>
-      ${shows.map((e) => `<button class="pick" data-act="where" data-id="${e.location_id}" aria-pressed="${sale.where === e.location_id}">${esc(e.name)}</button>`).join('')}
-    </div></div>` : '';
-    const items = sale.items.map((i, n) => {
-      const p = S.pieces[i.code] || {};
-      const rate = gstRate(i.price);
-      return `<div class="item">
-        <span class="what"><span><span class="code">${esc(i.code)}</span> ${esc(p.t || '')}</span>
-          <span class="row small muted">${p.s ? `Size ${esc(p.s)} ·` : ''} <span class="gst ${rate === 18 ? 'high' : ''}" id="gst-item-${n}">${rate}% GST</span>
-          ${i.price !== p.p && p.p ? `<span>tag ${inr(p.p)}</span>` : ''}</span></span>
-        <label class="field" style="width:6.8rem;flex:none"><span class="small">Price ₹</span>
-          <input type="number" inputmode="numeric" min="1" value="${rupees(i.price)}" data-bind="sell.items.${n}.price" data-type="rupees"></label>
-        <button class="remove" data-act="unsell" data-code="${esc(i.code)}" aria-label="Remove ${esc(i.code)}">×</button>
-      </div>`;
-    }).join('');
-    const totals = saleTotals(sale.items);
-    const pays = [['CARD', 'Card'], ['UPI', 'Google Pay'], ['CASH', 'Cash']];
-    return `<section class="screen">
-      ${header('Sell', 'Bluetooth scanner or camera')}
-      ${wherePicks}
-      ${scanBox()}
-      <section class="stack" aria-labelledby="cart-h">
-        <h2 class="section-title" id="cart-h">${count(sale.items.length, 'piece')}</h2>
-        ${items ? `<div class="list">${items}</div>` : '<p class="muted">Scan the tag on each piece the customer is buying.</p>'}
-      </section>
-      <label class="field"><span>Customer's WhatsApp number</span>
-        <input type="tel" inputmode="tel" autocomplete="off" placeholder="10-digit mobile number" value="${esc(sale.phone)}" data-bind="sell.phone"></label>
-      <div class="stack"><span class="section-title">Paid by</span><div class="segmented">
-        ${pays.map(([id, label]) => `<button data-act="pay" data-id="${id}" aria-pressed="${sale.payment === id}">${label}</button>`).join('')}
-      </div></div>
-      <div class="sticky-foot">
-        <div class="total"><span class="muted">Total</span><strong id="sell-total">${inr(totals.total)}</strong></div>
-        <span class="small muted" id="sell-gst">${esc(totals.line)}</span>
-        <button class="btn btn-primary btn-block" data-act="completeSale" id="complete-sale" ${sale.items.length ? '' : 'disabled'}>Complete sale · ${inr(totals.total)}</button>
-      </div>
-    </section>`;
-  };
-
-  function sellDone(done) {
-    const saved = S.sales[done.ref];
-    const pending = S.outbox.some((op) => op.ref === done.ref);
-    let bill;
-    if (saved && saved.failed) {
-      bill = `<div class="alert bad"><span class="bar"></span><span class="what"><strong>The sale was not saved</strong><span class="small">${esc(saved.failed)}</span></span></div>`;
-    } else if (saved) {
-      const msg = `Thank you for shopping at ${(S.shop && S.shop.name) || 'Rangoli Boutique'}! Your bill ${saved.bill_no} for ${inr(saved.total_paise)}: ${saved.bill_url}`;
-      const wa = `https://wa.me/${digits(saved.customer_phone)}?text=${encodeURIComponent(msg)}`;
-      bill = `<p>Bill <strong>${esc(saved.bill_no)}</strong>, paid by ${esc(saved.payment_label)}.</p>
-        <a class="btn btn-primary btn-block" href="${esc(wa)}" target="_blank" rel="noopener">Send the bill on WhatsApp</a>
-        <p class="small muted">Opens WhatsApp with the bill link ready to send. <a href="${esc(saved.bill_url)}" target="_blank" rel="noopener">See the bill</a></p>`;
-    } else {
-      bill = `<p class="muted">${pending && !S.online ? 'Saved on this phone. The bill number and WhatsApp bill come as soon as the phone is back online.' : 'Sending…'}</p>`;
+  SCREENS.record = () => {
+    if (S.ui.reading) {
+      return `<section class="screen">${switcher('record')}${topBar('Record', { sub: 'Step 1 of 3 · Reading the bill' })}${steps(1)}
+        <div class="card stack"><h2 class="mid">Reading the bill…</h2>
+        <p class="muted">This takes about ten seconds. Keep the app open.</p><div class="progress busy"><span></span></div></div></section>`;
     }
+    return S.bill ? recordLines() : recordStart();
+  };
+
+  function recordStart() {
+    const att = (S.home && S.home.attention) || [];
+    const untagged = att.find((a) => a.kind === 'tags');
+    const photos = att.find((a) => a.kind === 'photo');
+    const jobs = [];
+    if (tagsWaiting()) jobs.push(listRow({ act: 'go', to: 'tags', title: `${count(S.tags.codes.length, 'tag')} waiting to print`, detail: 'Pick up where you left off', dot: 'warn' }));
+    else if (untagged) jobs.push(listRow({ act: 'tagUntagged', title: untagged.title, detail: 'Print them now', dot: 'warn' }));
+    if (photos) jobs.push(listRow({ act: 'go', to: 'photos', title: photos.title, detail: photos.detail }));
+    jobs.push(listRow({ act: 'go', to: 'tags', title: 'Reprint a tag', detail: 'Scan or type the code of a piece' }));
     return `<section class="screen">
-      ${header('Sell', '')}
-      <div class="card stack">
-        <div class="done-mark">${ICON.check}</div>
-        <h2 class="mid">Sale saved · ${inr(done.total)}</h2>
-        ${bill}
-        <p class="small muted">${esc(done.codes.join(', '))} ${done.codes.length === 1 ? 'is' : 'are'} out of the stock list. The website shows a design as Sold once its last piece goes.</p>
-      </div>
-      <div class="actions">
-        <button class="btn btn-primary btn-block" data-act="nextCustomer">Next customer</button>
-        <button class="btn btn-block" data-act="go" data-to="home">Back to home</button>
-      </div>
+      ${switcher('record')}
+      ${topBar('Record', { sub: 'Step 1 of 3 · Photo of the bill' })}
+      ${steps(1)}
+      ${notesFor('record')}
+      <section class="card stack hero-card">
+        <span class="hero-icon">${ICON.doc}</span>
+        <h2 class="mid">New stock from a supplier bill</h2>
+        <p class="muted">Lay the bill flat in good light, with all of it in the photo. The app reads the supplier, the bill number and each line. You check them, then print the tags.</p>
+        <label class="btn btn-primary btn-block btn-big">${ICON.camera}Take a photo of the bill
+          <input type="file" accept="image/*" capture="environment" data-file="bill" hidden></label>
+        <div class="grid-2 btns">
+          <label class="btn">Choose a photo<input type="file" accept="image/*" data-file="bill" hidden></label>
+          <button class="btn" data-act="manualBill">Type it in</button>
+        </div>
+      </section>
+      ${S.online ? '' : alertBox('warn', 'Offline', 'Saving new stock needs a connection, because each piece gets its code from the server. Reprinting tags works offline.')}
+      <section class="stack tight" aria-labelledby="jobs-h"><h2 class="section-title" id="jobs-h">Other jobs</h2><div class="list">${jobs.join('')}</div></section>
     </section>`;
   }
 
-  function addToSale(code) {
-    if (S.sell.done) S.sell.done = null; // a scan on the "sale saved" screen starts the next customer
-    const p = S.pieces[code];
-    if (!p) return fail(`${code} is not in the stock list on this phone.`);
-    if (p.st === 'SOLD') return fail(`${code} is already sold.`);
-    if (S.sell.items.some((i) => i.code === code)) return fail(`${code} is already in this sale.`);
-    if (!S.sell.items.length && S.sell.where == null) {
-      const show = showByLocation(p.l);
-      if (show && show.status === 'OPEN') S.sell.where = show.location_id;
-    }
-    S.sell.items.push({ code, price: p.p });
-    save('sell');
-    beep(true);
+  async function readBillPhoto(file) {
+    if (!S.online) { toast('Reading a bill needs a connection.', true); return; }
+    S.ui.reading = true;
     render();
-    return `${code} added`;
+    try {
+      const photo = await shrinkPhoto(file, 2200, 0.88);
+      const form = new FormData();
+      form.append('photo', photo, 'bill.jpg');
+      const read = await api('/stock/api/bills/read', { method: 'POST', form });
+      const place = shelfPlaces()[0];
+      S.bill = {
+        bill_id: read.bill_id, error: read.error, supplier: read.supplier, supplier_gstin: read.supplier_gstin,
+        bill_no: read.bill_no, bill_date: read.bill_date, total_inr: read.total_inr || '',
+        location_id: place ? place.id : null,
+        lines: (read.lines || []).map((l) => ({ ...l, sizes: defaultSizes(l.quantity) })),
+      };
+      if (!S.bill.lines.length) S.bill.lines.push(blankLine());
+      S.ui.editBill = !!read.error;
+      if (read.error) toast(read.error, true);
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      S.ui.reading = false;
+      save('bill');
+      render();
+    }
   }
 
-  // Add stock ------------------------------------------------------------
+  // ── Record: step 2, check the lines ───────────────────────────────────
   const SIZE_CHOICES = ['XS', 'S', 'M', 'L', 'XL', 'XXL', '3XL', 'Free size'];
 
   function blankLine() {
@@ -490,33 +564,57 @@
     const price = Math.round(parseFloat(line.price_inr) * 100) || 0;
     const cost = Math.round(parseFloat(line.cost_inr) * 100) || 0;
     const rate = gstRate(price);
-    const keep = price ? Math.round((price * 100) / (100 + rate)) - cost : 0;
+    const taxable = price ? Math.round((price * 100) / (100 + rate)) : 0;
     const sized = Object.values(line.sizes || {}).reduce((s, n) => s + (n || 0), 0);
-    return { price, cost, rate, keep, sized, quantity: parseInt(line.quantity, 10) || 0 };
+    return { price, cost, rate, taxable, sized, quantity: parseInt(line.quantity, 10) || 0 };
   }
 
-  SCREENS.add = () => {
-    if (S.ui.reading) {
-      return `<section class="screen">${header('Add stock', '')}
-        <div class="card stack"><h2 class="mid">Reading the bill…</h2>
-        <p class="muted">This takes about ten seconds. Keep the app open.</p><div class="progress"><span style="width:60%"></span></div></div></section>`;
-    }
+  function priceNotes(f, n) {
+    const chip = `<span class="gst ${f.price && f.rate === 18 ? 'high' : ''}">${f.price ? (f.rate === 18 ? 'Above ₹2,500: 18% GST' : '₹2,500 or less: 5% GST') : 'GST comes from the price'}</span>`;
+    const suggested = f.cost ? suggestPrice(f.cost) : 0;
+    let extra = '';
+    if (f.price && f.cost && f.taxable < f.cost) extra = '<span class="small error">Less than the cost</span>';
+    else if (suggested && suggested !== f.price) extra = `<button type="button" class="link-btn" data-act="useSuggested" data-line="${n}">Suggested ${inr(suggested)} · use it</button>`;
+    else if (suggested) extra = '<span class="small muted">The suggested price</span>';
+    return chip + extra;
+  }
+
+  function sizeLabel(f) {
+    if (!f.sized) return '<span class="muted">No sizes: tags show no size</span>';
+    return f.sized === f.quantity ? `${f.sized} of ${f.quantity} pieces` : `<span class="error">${f.sized} of ${f.quantity} pieces</span>`;
+  }
+
+  const billPieces = (bill) => bill.lines.reduce((s, l) => s + (parseInt(l.quantity, 10) || 0), 0);
+  const billSummary = (bill) => `Makes ${count(billPieces(bill), 'piece')}, each with its own tag code.`;
+
+  function recordLines() {
     const bill = S.bill;
-    if (!bill) {
-      return `<section class="screen">${header('Add stock', 'From a supplier bill')}
-        <div class="card stack">
-          <h2 class="mid">Take a photo of the bill</h2>
-          <p class="muted">Flat, in good light, with the whole bill in the photo. The app reads the supplier, bill number and each line, and you check them before saving.</p>
-          <label class="btn btn-primary btn-block">Take a photo
-            <input type="file" accept="image/*" capture="environment" data-file="bill" hidden></label>
-          <label class="btn btn-block">Choose a photo
-            <input type="file" accept="image/*" data-file="bill" hidden></label>
-          <button class="btn btn-quiet" data-act="manualBill">Type the bill in instead</button>
-        </div>
-        ${S.online ? '' : '<div class="alert warn"><span class="bar"></span><span class="what"><strong>Offline</strong><span class="small">Adding stock needs a connection, because each piece gets its code from the server.</span></span></div>'}
-      </section>`;
-    }
     const places = shelfPlaces();
+    const place = loc(bill.location_id);
+    const compact = bill.bill_id && !S.ui.editBill && bill.supplier && bill.bill_no;
+    const total = parseFloat(bill.total_inr);
+    const billCard = compact
+      ? `<section class="card bill-card" aria-label="Supplier bill">
+          <span class="bill-thumb" aria-hidden="true"><span></span><span></span><span></span><span></span></span>
+          <span class="what"><strong>${esc(bill.supplier)}</strong>
+            <span class="small muted">Bill ${esc(bill.bill_no)}${bill.bill_date ? ' · ' + esc(fmtBillDate(bill.bill_date)) : ''}${total ? ' · ₹' + Math.round(total).toLocaleString('en-IN') : ''}</span>
+            <span class="small muted">Pieces go on ${esc(place ? place.name : 'the first rack')}</span></span>
+          <span class="bill-side"><span class="pill">Read from photo</span><button class="link-btn" data-act="editBill">Edit</button></span>
+        </section>`
+      : `<section class="card stack" aria-label="Supplier bill">
+          <div class="spread"><h2 class="section-title">The bill</h2>${bill.bill_id ? '<button class="link-btn" data-act="editBill">Done</button>' : ''}</div>
+          ${bill.error ? `<p class="small error">${esc(bill.error)}</p>` : ''}
+          <label class="field"><span>Supplier</span><input type="text" value="${esc(bill.supplier)}" data-bind="bill.supplier" placeholder="e.g. Manya Fashions"></label>
+          <div class="grid-2">
+            <label class="field"><span>Bill number</span><input type="text" value="${esc(bill.bill_no)}" data-bind="bill.bill_no"></label>
+            <label class="field"><span>Date</span><input type="date" value="${esc(bill.bill_date)}" data-bind="bill.bill_date"></label>
+          </div>
+          <div class="grid-2">
+            <label class="field"><span>Bill total (₹)</span><input type="number" inputmode="decimal" value="${esc(bill.total_inr || '')}" data-bind="bill.total_inr"></label>
+            <label class="field"><span>Put the pieces on</span><select data-bind="bill.location_id" data-type="int">
+              ${places.map((l) => `<option value="${l.id}" ${l.id === bill.location_id ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select></label>
+          </div>
+        </section>`;
     const lines = bill.lines.map((line, n) => {
       const f = lineFigures(line);
       const sizes = SIZE_CHOICES.map((size) => {
@@ -526,331 +624,175 @@
           <output>${value}</output>
           <button type="button" data-act="size" data-line="${n}" data-size="${esc(size)}" data-step="1" aria-label="One more ${esc(size)}">+</button></div>`;
       }).join('');
-      return `<article class="card stack" aria-label="Line ${n + 1}">
-        <div class="spread"><span class="section-title">Line ${n + 1}</span>
-          ${bill.lines.length > 1 ? `<button class="btn btn-quiet btn-small" data-act="dropLine" data-line="${n}">Remove</button>` : ''}</div>
-        ${line.description ? `<p class="small muted">On the bill: ${esc(line.description)}${line.hsn ? ` · HSN ${esc(line.hsn)}` : ''}${line.gst_rate !== '' ? ` · ${esc(line.gst_rate)}% GST` : ''}</p>` : ''}
+      return `<article class="card stack line-card" aria-label="Line ${n + 1}">
+        <div class="line-head"><span>${line.description ? 'On the bill: ' + esc(line.description) : `Line ${n + 1}`}</span>
+          <span class="row nowrap">${line.hsn ? `<span>HSN ${esc(line.hsn)}</span>` : ''}
+          ${bill.lines.length > 1 ? `<button class="remove" data-act="dropLine" data-line="${n}" aria-label="Remove line ${n + 1}">×</button>` : ''}</span></div>
         <div class="grid-2">
           <label class="field"><span>Pieces</span><input type="number" inputmode="numeric" min="1" max="200" value="${esc(line.quantity)}" data-bind="bill.lines.${n}.quantity" data-type="int"></label>
           <label class="field"><span>Cost each, before GST (₹)</span><input type="number" inputmode="decimal" min="0" step="0.01" value="${esc(line.cost_inr)}" data-bind="bill.lines.${n}.cost_inr"></label>
         </div>
         <label class="field"><span>Name on the tag</span><input type="text" value="${esc(line.title)}" maxlength="60" placeholder="e.g. Salwar suit" data-bind="bill.lines.${n}.title"></label>
-        <label class="field"><span>Selling price, with GST (₹)</span><input type="number" inputmode="numeric" min="1" value="${esc(line.price_inr)}" data-bind="bill.lines.${n}.price_inr"></label>
-        <div class="row"><span class="gst ${f.rate === 18 ? 'high' : ''}" id="gst-${n}">${f.price ? (f.rate === 18 ? 'Above ₹2,500: 18% GST' : '₹2,500 or less: 5% GST') : 'GST from the price'}</span>
-          <span class="small muted" id="keep-${n}">${keepLabel(f)}</span></div>
-        <div class="stack"><div class="spread"><span class="section-title">Sizes</span><span class="small" id="sizesum-${n}">${sizeLabel(f)}</span></div>
+        <label class="field"><span>Selling price, with GST (₹)</span><input class="price-input" type="number" inputmode="numeric" min="1" value="${esc(line.price_inr)}" data-bind="bill.lines.${n}.price_inr"></label>
+        <div class="row" id="price-notes-${n}">${priceNotes(f, n)}</div>
+        <div class="stack tight"><div class="spread"><span class="field-label">Sizes</span><span class="small" id="sizesum-${n}">${sizeLabel(f)}</span></div>
           <div class="sizes">${sizes}</div></div>
-        <details><summary class="small muted">HSN and GST on the bill</summary><div class="grid-2" style="margin-top:8px">
+        <details><summary class="small muted">HSN and GST on the supplier's bill</summary><div class="grid-2" style="margin-top:8px">
           <label class="field"><span>HSN</span><input type="text" inputmode="numeric" value="${esc(line.hsn)}" data-bind="bill.lines.${n}.hsn"></label>
           <label class="field"><span>GST on the bill (%)</span><input type="number" inputmode="numeric" value="${esc(line.gst_rate)}" data-bind="bill.lines.${n}.gst_rate"></label>
         </div></details>
       </article>`;
     }).join('');
-    const pieces = bill.lines.reduce((s, l) => s + (parseInt(l.quantity, 10) || 0), 0);
     return `<section class="screen">
-      ${header('Add stock', bill.error ? esc(bill.error) : (bill.bill_id ? 'Read from the photo. Check, then save.' : 'Type the bill in'))}
-      <section class="card stack" aria-label="Bill">
-        <label class="field"><span>Supplier</span><input type="text" value="${esc(bill.supplier)}" data-bind="bill.supplier" placeholder="e.g. Manya Fashions"></label>
-        <div class="grid-2">
-          <label class="field"><span>Bill number</span><input type="text" value="${esc(bill.bill_no)}" data-bind="bill.bill_no"></label>
-          <label class="field"><span>Date</span><input type="date" value="${esc(bill.bill_date)}" data-bind="bill.bill_date"></label>
-        </div>
-        <div class="grid-2">
-          <label class="field"><span>Bill total (₹)</span><input type="number" inputmode="decimal" value="${esc(bill.total_inr || '')}" data-bind="bill.total_inr"></label>
-          <label class="field"><span>Put the pieces on</span><select data-bind="bill.location_id" data-type="int">
-            ${places.map((l) => `<option value="${l.id}" ${l.id === bill.location_id ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select></label>
-        </div>
-      </section>
+      ${switcher('record')}
+      ${topBar('Record', { sub: 'Step 2 of 3 · Check the lines' })}
+      ${steps(2)}
+      ${billCard}
       ${lines}
       <button class="btn btn-block" data-act="addLine">Add another line</button>
       <div class="sticky-foot">
-        <span class="small muted" id="bill-summary">${billSummary(bill)}</span>
-        <button class="btn btn-primary btn-block" data-act="saveBill" id="save-bill">Save ${count(pieces, 'piece')} and print tags</button>
+        <span class="small muted center" id="bill-summary">${billSummary(bill)}</span>
+        <button class="btn btn-primary btn-block btn-big" data-act="saveBill" id="save-bill">Save and print ${count(billPieces(bill), 'tag')}</button>
         <button class="btn btn-quiet" data-act="discardBill">Start again</button>
       </div>
     </section>`;
-  };
-
-  function keepLabel(f) {
-    if (!f.price || !f.cost) return '';
-    return f.keep >= 0 ? `You keep about ${inr(f.keep)} a piece after GST` : `Below cost by ${inr(-f.keep)} a piece`;
-  }
-  function sizeLabel(f) {
-    if (!f.sized) return 'No sizes: tags show no size';
-    return f.sized === f.quantity ? `${f.sized} of ${f.quantity} pieces` : `<span class="error">${f.sized} of ${f.quantity} pieces</span>`;
-  }
-  function billSummary(bill) {
-    const pieces = bill.lines.reduce((s, l) => s + (parseInt(l.quantity, 10) || 0), 0);
-    return `Makes ${count(pieces, 'piece')} with tag codes like D-1020-1. They go on the website once they have a photo and a printed tag.`;
   }
 
-  async function readBillPhoto(file) {
-    if (!S.online) { toast('Adding stock needs a connection.', true); return; }
-    S.ui.reading = true;
-    render();
-    try {
-      const photo = await shrinkPhoto(file, 2200, 0.88);
-      const form = new FormData();
-      form.append('photo', photo, 'bill.jpg');
-      const read = await api('/stock/api/bills/read', { method: 'POST', form });
-      const place = shelfPlaces()[0];
-      S.bill = {
-        bill_id: read.bill_id, error: read.error, supplier: read.supplier, supplier_gstin: read.supplier_gstin,
-        bill_no: read.bill_no, bill_date: read.bill_date, total_inr: read.total_inr || '',
-        location_id: place ? place.id : null,
-        lines: (read.lines || []).map((l) => ({ ...l, sizes: defaultSizes(l.quantity) })),
-      };
-      if (!S.bill.lines.length) S.bill.lines.push(blankLine());
-      if (read.error) toast(read.error, true);
-    } catch (e) {
-      toast(e.message, true);
-    } finally {
-      S.ui.reading = false;
-      save('bill');
-      render();
+  // ── Record: step 3, print tags ────────────────────────────────────────
+  function laptopLine() {
+    const printer = S.printer;
+    if (!printer) return S.online ? 'Checking the shop laptop…' : 'Offline';
+    if (printer.ready) return 'The shop laptop\'s print station is open and ready.';
+    return `The shop laptop's print station is not open${printer.seen_at ? ` (last seen ${esc(fmtDay(printer.seen_at, { day: 'numeric', month: 'short' }))} ${esc(fmtTime(printer.seen_at))})` : ''}. Tags wait there until it is.`;
+  }
+
+  function printerCard() {
+    if (!RP.supported) {
+      return `<section class="card printer-card"><div class="row nowrap"><span class="p-icon">${ICON.printer}</span>
+        <span class="what"><strong>No Bluetooth in this browser</strong>
+        <span class="small muted">To print from this phone, use Chrome on an Android phone. On an iPhone, open www.rangoli-boutique.com/stock in the Bluefy browser. Or send the tags to the shop laptop.</span></span></div></section>`;
     }
+    const st = RP.state;
+    const line = {
+      idle: st.name ? `${esc(st.name)} · not connected` : 'Not connected yet',
+      connecting: 'Connecting…',
+      connected: `${esc(st.name)} · connected`,
+      printing: `Printing ${Math.min(st.done + 1, st.total)} of ${st.total}…`,
+      error: esc(st.error || 'Not connected'),
+    }[st.status] || '';
+    const dot = { connected: 'ok', printing: 'ok', connecting: 'warn', error: 'bad' }[st.status] || 'off';
+    const busy = st.status === 'printing' || st.status === 'connecting';
+    const s = RP.settings;
+    return `<section class="card printer-card stack tight" aria-label="Printer">
+      <div class="row nowrap"><span class="p-icon">${ICON.bluetooth}</span>
+        <span class="what"><strong>Bluetooth label printer</strong><span class="small muted status-line"><span class="dot dot-${dot}"></span>${line}</span></span>
+        ${busy ? '' : `<button class="btn btn-quiet btn-small" data-act="choosePrinter">${st.status === 'connected' ? 'Change' : 'Connect'}</button>`}</div>
+      ${st.status === 'printing' ? `<div class="progress"><span style="width:${Math.round((st.done / Math.max(1, st.total)) * 100)}%"></span></div>` : ''}
+      <details data-keep="printerSettings"${S.ui.printerSettings ? ' open' : ''}><summary class="small muted">Printer settings</summary>
+        <div class="stack tight" style="margin-top:10px">
+          <label class="field"><span>Printer resolution</span><select data-printer="dpi">
+            <option value="203"${s.dpi === 203 ? ' selected' : ''}>203 dpi (most label printers)</option>
+            <option value="300"${s.dpi === 300 ? ' selected' : ''}>300 dpi</option></select></label>
+          <label class="check"><input type="checkbox" data-printer="invert"${s.invert ? ' checked' : ''}>Flip the colours (if tags come out black)</label>
+          <label class="check"><input type="checkbox" data-printer="turn"${s.turn ? ' checked' : ''}>Turn tags around (if they print upside down)</label>
+          <label class="field"><span>Darkness, 1 to 15</span><input type="number" inputmode="numeric" min="1" max="15" value="${esc(s.darkness)}" data-printer="darkness"></label>
+          <div class="row"><button class="btn btn-small" data-act="testPrint"${busy ? ' disabled' : ''}>Print a test tag</button>
+            ${st.name ? '<button class="btn btn-quiet btn-small" data-act="forgetPrinter">Forget this printer</button>' : ''}</div>
+          <p class="small muted">Works with Bluetooth Low Energy label printers that understand TSPL, loaded with 50 × 25 mm labels.</p>
+        </div></details>
+    </section>`;
   }
 
-  // Tags -----------------------------------------------------------------
   SCREENS.tags = () => {
     const tags = S.tags;
-    const printer = S.printer;
-    const printerLine = printer
-      ? (printer.ready ? 'Label printer on the shop laptop · Ready'
-        : `The shop laptop's print station is not open${printer.seen_at ? ` (last seen ${esc(fmtDay(printer.seen_at, { day: 'numeric', month: 'short' }))} ${esc(fmtTime(printer.seen_at))})` : ''}. Tags wait and print when it is.`)
-      : (S.online ? 'Checking the printer…' : 'Offline');
-    if (tags && tags.sent) {
-      return `<section class="screen">${header('Print tags', '')}
-        <div class="card stack"><div class="done-mark">${ICON.check}</div>
-        <h2 class="mid">${count(tags.codes.length, 'tag')} sent to the printer</h2>
-        <p>Pin each tag on with the tag gun. Designs with a photo go on the website once their tags are printed.</p>
-        <p class="small muted">${printerLine}</p></div>
-        <div class="actions"><button class="btn btn-primary btn-block" data-act="tagsDone">Back to home</button>
-        <button class="btn btn-block" data-act="go" data-to="photos">Add website photos</button></div></section>`;
-    }
-    if (tags && tags.codes.length) {
-      const preview = tags.preview && tags.codes.includes(tags.preview) ? tags.preview : tags.codes[0];
-      const chips = tags.codes.map((c) => {
-        const p = S.pieces[c] || {};
-        return `<button data-act="previewTag" data-code="${esc(c)}" aria-pressed="${c === preview}">${esc(c.replace(/^D-/, ''))}${p.s ? ' · ' + esc(p.s) : ''}</button>`;
-      }).join('');
-      return `<section class="screen">${header('Print tags', '50 × 25 mm tags')}
-        <div class="tag-preview">${S.online ? `<img src="/stock/tag/${encodeURIComponent(preview)}.svg" alt="Tag ${esc(preview)}">` : `<p class="muted">Tag preview needs a connection. ${esc(preview)}</p>`}</div>
-        <section class="stack"><h2 class="section-title">${count(tags.codes.length, 'tag')} · tap one to preview</h2><div class="tag-chips">${chips}</div></section>
-        ${scanBox('Scan or type a code to add a tag')}
-        <p class="small muted">${printerLine}</p>
-        <div class="sticky-foot"><button class="btn btn-primary btn-block" data-act="sendTags">Send ${count(tags.codes.length, 'tag')} to the printer</button>
-        <button class="btn btn-quiet" data-act="clearTags">Clear the list</button></div></section>`;
-    }
-    const untagged = Object.values(S.pieces).filter((p) => p.st === 'IN_STOCK' && !p.tag);
-    return `<section class="screen">${header('Print tags', '50 × 25 mm tags')}
-      ${untagged.length ? `<div class="card stack"><h2 class="mid">${count(untagged.length, 'piece')} without a tag</h2>
-        <p class="muted small">${esc(untagged.slice(0, 8).map((p) => p.c).join(', '))}${untagged.length > 8 ? ' …' : ''}</p>
-        <button class="btn btn-primary btn-block" data-act="tagUntagged">Print all ${untagged.length}</button></div>` : '<p class="muted">Every piece has a printed tag.</p>'}
-      <section class="stack"><h2 class="section-title">Reprint a tag</h2>${scanBox('Scan or type a code to reprint')}</section>
-      <p class="small muted">${printerLine}</p></section>`;
+    if (tags && tags.stage === 'done') return tagsDone(tags);
+    const body = tags && tags.codes.length ? tagList(tags) : tagEmpty();
+    return `<section class="screen">${switcher('record')}${topBar('Record', { sub: 'Step 3 of 3 · Print tags', back: 'record' })}${steps(3)}${notesFor('record')}${body}</section>`;
   };
+
+  function tagList(tags) {
+    const preview = tags.preview && tags.codes.includes(tags.preview) ? tags.preview : tags.codes[0];
+    const p = S.pieces[preview];
+    const chips = tags.codes.map((c) => {
+      const piece = S.pieces[c] || {};
+      return `<button data-act="previewTag" data-code="${esc(c)}" aria-pressed="${c === preview}"><b>${esc(c.replace(/^D-/, ''))}</b>${piece.s ? `<span>${esc(piece.s)}</span>` : ''}</button>`;
+    }).join('');
+    let stage;
+    if (p) stage = `<canvas id="tag-canvas" class="tag-canvas" role="img" aria-label="Tag ${esc(preview)}" data-code="${esc(preview)}"></canvas>`;
+    else if (S.online) stage = `<img class="tag-canvas" src="/stock/tag/${encodeURIComponent(preview)}.svg" alt="Tag ${esc(preview)}">`;
+    else stage = `<p class="muted">${esc(preview)} is not on this phone yet.</p>`;
+    const n = tags.codes.length;
+    const printing = RP.state.status === 'printing' || RP.state.status === 'connecting';
+    let foot;
+    if (tags.stage === 'check') {
+      foot = `<div class="confirm ok"><strong>Did all ${count(n, 'tag')} come out right?</strong>
+        <p class="small">Check each barcode is sharp and nothing is cut off.</p>
+        <div class="grid-2"><button class="btn btn-primary" data-act="tagsPrinted">Yes, all printed</button>
+        <button class="btn" data-act="printTags">Print again</button></div></div>`;
+    } else if (!RP.supported) {
+      foot = `<button class="btn btn-primary btn-block btn-big" data-act="sendToLaptop">Send ${count(n, 'tag')} to the shop laptop</button>
+        <span class="small muted center">${laptopLine()}</span>`;
+    } else {
+      foot = `<button class="btn btn-primary btn-block btn-big" data-act="printTags"${printing ? ' disabled' : ''}>${ICON.printer}${printing ? 'Printing…' : `Print ${count(n, 'tag')}`}</button>
+        <button class="btn btn-quiet" data-act="sendToLaptop"${printing ? ' disabled' : ''}>Send to the shop laptop instead</button>`;
+    }
+    return `
+      <section class="tag-stage" aria-label="Tag preview">${stage}
+        <span class="small muted">What prints · 50 × 25 mm${p ? ` · ${RP.settings.dpi} dpi` : ''}</span></section>
+      <section class="stack tight"><div class="spread"><h2 class="section-title">${count(n, 'tag')} · tap one to see it</h2>
+        <button class="link-btn" data-act="clearTags">Clear the list</button></div>
+        <div class="tag-chips">${chips}</div></section>
+      ${scanBox('Scan or type a code to add a tag')}
+      ${printerCard()}
+      <div class="sticky-foot">${foot}</div>`;
+  }
+
+  function tagEmpty() {
+    const untagged = Object.values(S.pieces).filter((p) => p.st === 'IN_STOCK' && !p.tag);
+    return `${untagged.length ? `<div class="card stack"><h2 class="mid">${count(untagged.length, 'piece')} without a printed tag</h2>
+        <p class="muted small">${esc(untagged.slice(0, 8).map((p) => p.c).join(', '))}${untagged.length > 8 ? ' …' : ''}</p>
+        <button class="btn btn-primary btn-block" data-act="tagUntagged">Add all ${untagged.length} to the list</button></div>`
+      : '<p class="muted">Every piece in stock has a printed tag.</p>'}
+      <section class="stack tight"><h2 class="section-title">Reprint a tag</h2>${scanBox('Scan or type a code to reprint')}</section>
+      ${printerCard()}`;
+  }
+
+  function tagsDone(tags) {
+    const n = tags.codes.length;
+    const laptop = tags.via === 'laptop';
+    return `<section class="screen">${switcher('record')}${topBar('Record', { sub: 'All three steps done' })}${steps(4)}
+      <div class="card stack done-card"><div class="done-mark">${ICON.check}</div>
+        <h2 class="mid">${laptop ? `${count(n, 'tag')} sent to the shop laptop` : `${count(n, 'tag')} printed`}</h2>
+        <p>Pin each tag on with the tag gun. A design goes on the website once it also has a photo.</p>
+        ${laptop ? `<p class="small muted">${laptopLine()}</p>` : ''}</div>
+      <div class="actions"><button class="btn btn-primary btn-block btn-big" data-act="tagsDone">Record the next bill</button>
+        <button class="btn btn-block" data-act="tagsToPhotos">Add website photos</button></div></section>`;
+  }
 
   function addTag(code) {
     const p = S.pieces[code];
     if (!p) return fail(`${code} is not in the stock list on this phone.`);
-    S.tags = S.tags && !S.tags.sent ? S.tags : { codes: [], sent: false };
+    if (!S.tags || S.tags.stage === 'done') S.tags = { codes: [], stage: 'list' };
     if (!S.tags.codes.includes(code)) S.tags.codes.push(code);
     S.tags.preview = code;
+    S.tags.stage = 'list';
     save('tags');
     beep(true);
     render();
     return `${code} added`;
   }
 
-  // Exhibitions ------------------------------------------------------------
-  SCREENS.exhibitions = () => {
-    const list = S.exList.length ? S.exList : S.exhibitions;
-    const open = list.filter((e) => e.status === 'OPEN');
-    const closed = list.filter((e) => e.status !== 'OPEN');
-    const card = (e) => `<button class="alert" data-act="go" data-to="exhibition-${e.id}"><span class="bar" style="background:var(--accent)"></span>
-      <span class="what"><strong>${esc(e.name)}</strong><span class="small muted">${esc(dateRange(e))}${e.sold != null ? ` · ${e.sold} sold of ${e.taken}${e.still_out ? ` · ${e.still_out} still out` : ''}` : ''}</span></span>
-      ${e.left_paise != null ? `<span class="price">${e.left_paise >= 0 ? '+' : ''}${inr(e.left_paise)}</span>` : ''}</button>`;
-    const form = S.ui.newEx ? `<form class="card stack" data-form="newEx">
-        <label class="field"><span>Name</span><input type="text" name="name" required placeholder="e.g. Hilife Exhibition"></label>
-        <div class="grid-2"><label class="field"><span>First day</span><input type="date" name="start"></label>
-          <label class="field"><span>Last day</span><input type="date" name="end"></label></div>
-        <label class="field"><span>Stall fee, with GST (₹)</span><input type="number" inputmode="numeric" name="stall_fee_inr" min="0"></label>
-        <button class="btn btn-primary btn-block" type="submit">Create exhibition</button>
-        <button class="btn btn-quiet" type="button" data-act="toggleNewEx">Cancel</button></form>`
-      : '<button class="btn btn-primary btn-block" data-act="toggleNewEx">New exhibition</button>';
-    return `<section class="screen">${header('Exhibitions', 'Each show is its own stock place')}
-      ${open.length ? `<section class="stack"><h2 class="section-title">On now</h2>${open.map(card).join('')}</section>` : ''}
-      ${form}
-      ${closed.length ? `<section class="stack"><h2 class="section-title">Earlier exhibitions</h2>${closed.map(card).join('')}</section>` : ''}
-    </section>`;
-  };
-
-  function dateRange(e) {
-    if (!e.start) return 'No dates';
-    const a = fmtDay(e.start + 'T12:00:00+05:30', { day: 'numeric', month: 'short' });
-    const b = e.end && e.end !== e.start ? fmtDay(e.end + 'T12:00:00+05:30', { day: 'numeric', month: 'short' }) : '';
-    return b ? `${a} – ${b}` : a;
-  }
-
-  function exhibitionView(id) {
-    const base = S.exhibitions.find((e) => e.id === id) || S.exList.find((e) => e.id === id);
-    if (!base) return `<section class="screen">${header('Exhibition', '', 'exhibitions')}<p class="muted">Loading…</p></section>`;
-    const d = { ...base, ...(S.exDetail[id] || {}) };
-    const localOut = Object.values(S.pieces).filter((p) => p.l === d.location_id && p.st === 'IN_STOCK');
-    const stillOut = S.online && S.exDetail[id] ? d.still_out : localOut.length;
-    const open = d.status === 'OPEN';
-    const money = d.sales_paise != null ? `<div class="card stack">
-        <div class="spread"><span>Sales</span><span class="price">${inr(d.sales_paise)}</span></div>
-        <div class="spread"><span>Cost of the ${count(d.sold, 'piece')}</span><span class="price">${inr(-d.cost_paise)}</span></div>
-        <div class="spread"><span>Stall fee</span><span class="price">${inr(-d.stall_fee_paise)}</span></div>
-        <div class="spread" style="border-top:1px solid var(--line-soft);padding-top:10px"><strong>Left after cost and fee</strong>
-          <strong class="price">${d.left_paise >= 0 ? '+' : ''}${inr(d.left_paise)}</strong></div>
-        <p class="small muted">Before staff, travel and GST.</p></div>` : '';
-    const confirm = S.ui.confirmClose === id ? `<div class="confirm"><strong>Close ${esc(d.name)}?</strong>
-        <p class="small">${stillOut ? `${count(stillOut, 'piece')} not scanned back will be marked missing.` : 'Every piece is back.'} Sales already saved stay counted.</p>
-        <div class="row"><button class="btn btn-danger btn-small" data-act="closeEx" data-id="${id}">Close it</button>
-        <button class="btn btn-small" data-act="cancelClose">Keep it open</button></div></div>` : '';
-    const missing = (d.missing_codes || []).length ? `<div class="alert bad"><span class="bar"></span><span class="what"><strong>${count(d.missing_codes.length, 'piece')} missing after the show</strong>
-      <span class="small">${esc(d.missing_codes.slice(0, 12).join(', '))}${d.missing_codes.length > 12 ? ' …' : ''}</span></span></div>` : '';
-    return `<section class="screen">
-      ${header(d.name, `${esc(dateRange(d))}${open ? '' : ' · closed'}`, 'exhibitions')}
-      <section class="card stats three" aria-label="Pieces">
-        <div><span class="section-title">Taken</span><span class="mid">${d.taken != null ? d.taken : '—'}</span></div>
-        <div><span class="section-title">Sold</span><span class="mid">${d.sold != null ? d.sold : '—'}</span></div>
-        <div><span class="section-title">Still out</span><span class="mid">${stillOut}</span></div>
-      </section>
-      ${money}
-      ${missing}
-      ${open ? `<div class="actions">
-        <button class="btn btn-primary btn-block" data-act="exScan" data-mode="out" data-id="${id}">Scan pieces out</button>
-        <button class="btn btn-block" data-act="exScan" data-mode="in" data-id="${id}">Scan ${stillOut ? stillOut + ' ' : ''}back in</button>
-        <p class="small muted">Anything not scanned back is flagged as missing when you close the exhibition, so nothing quietly disappears after a show.</p>
-        ${confirm || `<button class="btn btn-quiet" data-act="askClose" data-id="${id}">Close the exhibition</button>`}
-      </div>` : ''}
-    </section>`;
-  }
-
-  // Scanning pieces out to / back from a show -------------------------------
-  SCREENS.scan = () => {
-    const scan = S.scan;
-    if (!scan) return SCREENS.exhibitions();
-    const show = S.exhibitions.find((e) => e.id === scan.exhibition_id) || { name: 'the exhibition' };
-    const out = scan.mode === 'out';
-    const rows = scan.codes.slice().reverse().map((c) => {
-      const p = S.pieces[c];
-      let note = '';
-      if (!p) note = '<span class="error">Not in the stock list</span>';
-      else if (p.st === 'SOLD') note = '<span class="error">Already sold</span>';
-      else if (out && p.l === show.location_id) note = 'Already at the show';
-      else note = esc(`from ${locName(p.l)}`);
-      return `<div class="item"><span class="what"><span><span class="code">${esc(c)}</span> ${esc(p ? p.t : '')}</span><span class="small muted">${note}</span></span>
-        <button class="remove" data-act="unscan" data-code="${esc(c)}" aria-label="Remove ${esc(c)}">×</button></div>`;
-    }).join('');
-    const remaining = out ? 0 : Object.values(S.pieces).filter((p) => p.l === show.location_id && p.st === 'IN_STOCK' && !scan.codes.includes(p.c)).length;
-    const places = shelfPlaces();
-    return `<section class="screen">
-      ${header(out ? `Taking pieces to ${show.name}` : `Back from ${show.name}`, '', `exhibition-${scan.exhibition_id}`)}
-      ${out ? '' : `<label class="field"><span>Put them on</span><select data-bind="scan.to" data-type="int">
-        ${places.map((l) => `<option value="${l.id}" ${l.id === scan.to ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select></label>`}
-      ${scanBox()}
-      <p><strong>${count(scan.codes.length, 'piece')} scanned</strong>${out ? '' : ` · ${remaining} still to scan back`}</p>
-      ${rows ? `<div class="list">${rows}</div>` : ''}
-      <div class="sticky-foot"><button class="btn btn-primary btn-block" data-act="finishScan" ${scan.codes.length ? '' : 'disabled'}>Done · ${count(scan.codes.length, 'piece')}</button>
-      <button class="btn btn-quiet" data-act="cancelScan">Cancel</button></div>
-    </section>`;
-  };
-
-  function scanForShow(code) {
-    if (S.scan.codes.includes(code)) return fail(`${code} is already scanned.`);
-    const p = S.pieces[code];
-    S.scan.codes.push(code);
-    save('scan');
-    if (!p || p.st === 'SOLD') { beep(false); render(); return `${code}: check this one`; }
-    beep(true);
-    render();
-    return `${code} scanned`;
-  }
-
-  // Count stock --------------------------------------------------------------
-  SCREENS.count = () => {
-    const c = S.count;
-    if (S.ui.countDone) {
-      const r = S.ui.countDone;
-      return `<section class="screen">${header('Count stock', '')}
-        <div class="card stack"><div class="done-mark">${ICON.check}</div><h2 class="mid">${esc(r.name)} counted</h2>
-        <p>${count(r.scanned, 'piece')} scanned${r.missing ? `, ${count(r.missing, 'piece')} marked missing` : ', nothing missing'}${r.moved ? `, ${r.moved} moved here` : ''}.</p>
-        <p class="small muted">A missing piece goes back in stock as soon as it is scanned anywhere.</p></div>
-        <div class="actions"><button class="btn btn-primary btn-block" data-act="countAnother">Count another rack</button>
-        <button class="btn btn-block" data-act="go" data-to="home">Back to home</button></div></section>`;
-    }
-    if (!c) {
-      const places = shelfPlaces();
-      const missing = Object.values(S.pieces).filter((p) => p.st === 'MISSING');
-      return `<section class="screen">${header('Count stock', 'Scan every piece on one rack')}
-        <div class="stack"><span class="section-title">Which rack?</span><div class="picks">
-        ${places.map((l) => {
-          const n = Object.values(S.pieces).filter((p) => p.l === l.id && p.st === 'IN_STOCK').length;
-          return `<button class="pick" data-act="startCount" data-id="${l.id}">${esc(l.name)} · ${n}</button>`;
-        }).join('')}</div></div>
-        ${missing.length ? `<div class="alert bad"><span class="bar"></span><span class="what"><strong>${count(missing.length, 'piece')} missing</strong>
-          <span class="small">${esc(missing.slice(0, 12).map((p) => `${p.c} (${locName(p.l)})`).join(', '))}${missing.length > 12 ? ' …' : ''}</span></span></div>` : ''}
-        <p class="small muted">Counting each rack once a month gives the stock value that a true profit figure needs.</p></section>`;
-    }
-    const here = loc(c.location_id) || { name: 'this rack' };
-    const scanned = new Set(c.codes);
-    const expected = Object.values(S.pieces).filter((p) => p.l === c.location_id && p.st === 'IN_STOCK');
-    const found = expected.filter((p) => scanned.has(p.c));
-    const notFound = expected.filter((p) => !scanned.has(p.c));
-    const elsewhere = c.codes.map((code) => S.pieces[code]).filter((p) => p && p.st !== 'SOLD' && (p.l !== c.location_id || p.st !== 'IN_STOCK'));
-    const unknown = c.codes.filter((code) => !S.pieces[code]);
-    const sold = c.codes.map((code) => S.pieces[code]).filter((p) => p && p.st === 'SOLD');
-    const cost = expected.reduce((s, p) => s + (p.k || 0), 0);
-    const pct = expected.length ? Math.round((found.length / expected.length) * 100) : 100;
-    const pieceRow = (p, note) => `<div class="item"><span class="what"><span><span class="code">${esc(p.c)}</span> ${esc(p.t)}</span>
-      <span class="small muted">${note}</span></span><span class="price">${inr(p.p)}</span></div>`;
-    const confirm = S.ui.confirmCount ? `<div class="confirm"><strong>Finish the count of ${esc(here.name)}?</strong>
-      <p class="small">${notFound.length ? `${count(notFound.length, 'piece')} not found will be marked missing.` : 'Every expected piece was found.'}</p>
-      <div class="row"><button class="btn btn-primary btn-small" data-act="finishCount">Finish</button><button class="btn btn-small" data-act="keepCounting">Keep scanning</button></div></div>` : '';
-    return `<section class="screen">
-      ${header('Count stock', `Counting · ${esc(here.name)}`)}
-      ${scanBox()}
-      <div class="card stack"><p><strong>${found.length} of ${expected.length}</strong> expected pieces scanned</p>
-        <div class="progress"><span style="width:${pct}%"></span></div>
-        <p class="small muted">Stock on this rack at cost: ${inr(cost)}</p></div>
-      ${notFound.length ? `<section class="stack"><h2 class="section-title">Not found yet · ${notFound.length}</h2><div class="list">
-        ${notFound.slice(0, 60).map((p) => pieceRow(p, p.s ? `Size ${esc(p.s)}` : '')).join('')}</div></section>` : ''}
-      ${elsewhere.length ? `<section class="stack"><h2 class="section-title">Found, but listed somewhere else</h2><div class="list">
-        ${elsewhere.map((p) => pieceRow(p, `${p.st === 'MISSING' ? 'Marked missing' : 'Listed at ' + esc(locName(p.l))} · moves here when you finish`)).join('')}</div></section>` : ''}
-      ${unknown.length || sold.length ? `<div class="alert bad"><span class="bar"></span><span class="what"><strong>Check these</strong>
-        <span class="small">${esc([...unknown.map((u) => `${u}: not in the stock list`), ...sold.map((p) => `${p.c}: already sold`)].join(' · '))}</span></span></div>` : ''}
-      <div class="sticky-foot">${confirm || `<button class="btn btn-primary btn-block" data-act="askFinishCount">Finish count</button>`}
-        <button class="btn btn-quiet" data-act="cancelCount">Stop without saving</button></div>
-    </section>`;
-  };
-
-  function countScan(code) {
-    if (S.count.codes.includes(code)) return fail(`${code} is already counted.`);
-    S.count.codes.push(code);
-    save('count');
-    const p = S.pieces[code];
-    const ok = p && p.st !== 'SOLD';
-    beep(!!ok);
-    render();
-    return ok ? `${code} counted` : `${code}: check this one`;
-  }
-
-  // Website photos ---------------------------------------------------------
+  // ── Record: website photos ────────────────────────────────────────────
   SCREENS.photos = () => {
     const need = ((S.home && S.home.attention) || []).find((a) => a.kind === 'photo');
     const list = need ? need.products : [];
     const lookup = S.ui.photoFor;
     const row = (dressId, title) => `<div class="item"><span class="what"><span class="code">${esc(dressId)}</span><span>${esc(title)}</span></span>
-      <label class="btn btn-small btn-primary">Photo<input type="file" accept="image/*" capture="environment" data-file="product" data-dress="${esc(dressId)}" hidden></label></div>`;
-    return `<section class="screen">${header('Website photos', 'A design goes on the website with a photo and a printed tag')}
-      ${list.length ? `<section class="stack"><h2 class="section-title">Need a photo · ${list.length}</h2><div class="list">${list.map((p) => row(p.dress_id, p.title)).join('')}</div></section>`
+      <label class="btn btn-small btn-primary">${ICON.camera}Photo<input type="file" accept="image/*" capture="environment" data-file="product" data-dress="${esc(dressId)}" hidden></label></div>`;
+    return `<section class="screen">${switcher('record')}${topBar('Website photos', { back: 'record', sub: 'A design goes on the website with a photo and a printed tag' })}
+      ${list.length ? `<section class="stack tight"><h2 class="section-title">Need a photo · ${list.length}</h2><div class="list">${list.map((p) => row(p.dress_id, p.title)).join('')}</div></section>`
         : '<p class="muted">Every design in stock has a photo.</p>'}
-      <section class="stack"><h2 class="section-title">Replace a design's photo</h2>${scanBox('Scan any of its tags, or type D-1020')}
+      <section class="stack tight"><h2 class="section-title">Replace a design's photo</h2>${scanBox('Scan any of its tags, or type D-1020')}
         ${lookup ? `<div class="list">${row(lookup.dress_id, lookup.title)}</div>` : ''}</section>
     </section>`;
   };
@@ -880,25 +822,464 @@
     }
   }
 
-  // Settings ---------------------------------------------------------------
-  SCREENS.more = () => {
+  // ── Sale ──────────────────────────────────────────────────────────────
+  function saleTotals(items) {
+    let total = 0; let g5 = 0; let g18 = 0;
+    items.forEach((i) => {
+      const rate = gstRate(i.price);
+      const gst = gstPart(i.price, rate);
+      total += i.price;
+      if (rate === 18) g18 += gst; else g5 += gst;
+    });
+    const parts = [];
+    if (g18) parts.push('18%: ' + inr(g18));
+    if (g5) parts.push('5%: ' + inr(g5));
+    return { total, line: total ? `Includes GST of ${inr(g5 + g18)} (${parts.join(' · ')})` : 'Scan a tag to start' };
+  }
+
+  const placeName = (where) => (where == null ? 'Shop counter' : ((S.exhibitions.find((e) => e.location_id === where) || {}).name || 'Exhibition'));
+
+  function todaySales() {
+    const t = todayTotals();
+    const sold = [];
+    t.pending.forEach((op) => op.items.forEach((i) => {
+      const p = S.pieces[i.code] || {};
+      sold.push(`<div class="item"><span class="what"><span><span class="code">${esc(i.code)}</span> ${esc(p.t || '')}</span>
+        <span class="small muted">${esc({ CARD: 'Card', UPI: 'Google Pay', CASH: 'Cash' }[op.payment])} · waiting to send</span></span>
+        <span class="price">${inr(i.price_paise)}</span></div>`);
+    }));
+    ((t.home && t.home.sold_today) || []).forEach((i) => sold.push(`<div class="item"><span class="what">
+      <span><span class="code">${esc(i.code)}</span> ${esc(i.title)}</span><span class="small muted">${esc(i.payment_label)} · ${esc(i.bill_no)}</span></span>
+      <span class="price">${inr(i.price_paise)}</span></div>`));
+    return `<section class="stack tight" aria-labelledby="today-h">
+      <h2 class="section-title" id="today-h">Today · ${count(t.bills, 'bill')} · ${inr(t.paise)}</h2>
+      ${sold.length ? `<div class="list">${sold.join('')}</div>` : '<p class="muted small">No sales yet today.</p>'}</section>`;
+  }
+
+  SCREENS.sale = () => {
+    const sale = S.sell;
+    if (sale.done) return saleDone(sale.done);
+    const shows = openShows();
+    const place = shows.length ? `<div class="picks" role="group" aria-label="Selling at">
+      <button class="pick" data-act="where" data-id="" aria-pressed="${sale.where == null}">Shop counter</button>
+      ${shows.map((e) => `<button class="pick" data-act="where" data-id="${e.location_id}" aria-pressed="${sale.where === e.location_id}">${esc(e.name)}</button>`).join('')}
+    </div>` : '';
+    const items = sale.items.map((i, n) => {
+      const p = S.pieces[i.code] || {};
+      const rate = gstRate(i.price);
+      return `<div class="cart-item">
+        <span class="what"><span><span class="code">${esc(i.code)}</span> ${esc(p.t || '')}</span>
+          <span class="row small muted">${p.s ? `Size ${esc(p.s)}` : ''}<span class="gst ${rate === 18 ? 'high' : ''}" id="gst-item-${n}">${rate}% GST</span>
+          ${i.price !== p.p && p.p ? `<span>tag ${inr(p.p)}</span>` : ''}</span></span>
+        <label class="price-field"><span class="sr-only">Price of ${esc(i.code)} in rupees</span><span aria-hidden="true">₹</span>
+          <input type="number" inputmode="numeric" min="1" value="${rupees(i.price)}" data-bind="sell.items.${n}.price" data-type="rupees"></label>
+        <button class="remove" data-act="unsell" data-code="${esc(i.code)}" aria-label="Remove ${esc(i.code)}">×</button>
+      </div>`;
+    }).join('');
+    const totals = saleTotals(sale.items);
+    const pays = [['CARD', 'Card'], ['UPI', 'Google Pay'], ['CASH', 'Cash']];
+    return `<section class="screen">
+      ${switcher('sale')}
+      ${topBar('Sale', { sub: esc(placeName(sale.where)) })}
+      ${notesFor('sale')}
+      ${place}
+      ${scanBox('Scan a tag, or type its code', true)}
+      <section class="stack tight" aria-labelledby="cart-h">
+        <h2 class="section-title" id="cart-h">${sale.items.length ? `${count(sale.items.length, 'piece')} in this sale` : 'This sale'}</h2>
+        ${items ? `<div class="cart">${items}</div>` : `<div class="empty-cart"><p>Scan the tag on each piece the customer is buying.</p>
+          <p class="small muted">The Bluetooth scanner works on any screen. Or tap the camera.</p></div>`}
+      </section>
+      <label class="field"><span>Customer's WhatsApp number</span>
+        <span class="prefixed"><span aria-hidden="true">+91</span><input type="tel" inputmode="tel" autocomplete="off" placeholder="10-digit mobile number" value="${esc(sale.phone)}" data-bind="sell.phone"></span></label>
+      <div class="stack tight"><span class="field-label">Paid by</span><div class="segmented" role="group" aria-label="Paid by">
+        ${pays.map(([id, label]) => `<button data-act="pay" data-id="${id}" aria-pressed="${sale.payment === id}">${label}</button>`).join('')}
+      </div></div>
+      ${sale.items.length ? '' : todaySales()}
+      <div class="sticky-foot">
+        <div class="total"><span class="muted">Total</span><strong id="sell-total">${inr(totals.total)}</strong></div>
+        <span class="small muted" id="sell-gst">${esc(totals.line)}</span>
+        <button class="btn btn-primary btn-block btn-big" data-act="completeSale" id="complete-sale" ${sale.items.length ? '' : 'disabled'}>Complete sale · ${inr(totals.total)}</button>
+      </div>
+    </section>`;
+  };
+
+  function saleDone(done) {
+    const saved = S.sales[done.ref];
+    const pending = S.outbox.some((op) => op.ref === done.ref);
+    let bill;
+    if (saved && saved.failed) {
+      bill = alertBox('bad', 'The sale was not saved', saved.failed);
+    } else if (saved && saved.customer_phone) {
+      const msg = `Thank you for shopping at ${(S.shop && S.shop.name) || 'Rangoli Boutique'}! Your bill ${saved.bill_no} for ${inr(saved.total_paise)}: ${saved.bill_url}`;
+      const wa = `https://wa.me/${digits(saved.customer_phone)}?text=${encodeURIComponent(msg)}`;
+      bill = `<p>Bill <strong>${esc(saved.bill_no)}</strong>, paid by ${esc(saved.payment_label)}.</p>
+        <a class="btn btn-primary btn-block btn-big" href="${esc(wa)}" target="_blank" rel="noopener">Send the bill on WhatsApp</a>
+        <p class="small muted">Opens WhatsApp with the bill link ready to send. <a href="${esc(saved.bill_url)}" target="_blank" rel="noopener">See the bill</a></p>`;
+    } else if (saved) {
+      bill = `<p>Bill <strong>${esc(saved.bill_no)}</strong>, paid by ${esc(saved.payment_label)}. No WhatsApp number was given.</p>
+        <p class="small muted"><a href="${esc(saved.bill_url)}" target="_blank" rel="noopener">See the bill</a></p>`;
+    } else {
+      bill = `<p class="muted">${pending && !S.online ? 'Saved on this phone. The bill number and WhatsApp bill come as soon as the phone is back online.' : 'Sending…'}</p>`;
+    }
+    const t = todayTotals();
+    return `<section class="screen">
+      ${switcher('sale')}
+      ${topBar('Sale', { sub: esc(placeName(S.sell.where)) })}
+      ${notesFor('sale')}
+      <div class="card stack done-card">
+        <div class="done-mark">${ICON.check}</div>
+        <h2 class="mid">Sale saved · ${inr(done.total)}</h2>
+        ${bill}
+        <p class="small muted">${esc(done.codes.join(', '))} ${done.codes.length === 1 ? 'is' : 'are'} out of the stock list.</p>
+      </div>
+      <button class="btn btn-block btn-big${saved && saved.customer_phone && !saved.failed ? '' : ' btn-primary'}" data-act="nextCustomer">Next customer</button>
+      <p class="small muted center">Today at ${esc(placeName(S.sell.where))} and everywhere: ${count(t.bills, 'bill')} · ${inr(t.paise)}</p>
+    </section>`;
+  }
+
+  function addToSale(code) {
+    if (S.sell.done) S.sell.done = null; // a scan on the "sale saved" screen starts the next customer
+    const p = S.pieces[code];
+    if (!p) return fail(`${code} is not in the stock list on this phone.`);
+    if (p.st === 'SOLD') return fail(`${code} is already sold.`);
+    if (S.sell.items.some((i) => i.code === code)) return fail(`${code} is already in this sale.`);
+    if (!S.sell.items.length && S.sell.where == null) {
+      const show = showByLocation(p.l);
+      if (show && show.status === 'OPEN') S.sell.where = show.location_id;
+    }
+    S.sell.items.push({ code, price: p.p });
+    save('sell');
+    beep(true);
+    render();
+    return `${code} added`;
+  }
+
+  // ── Master: the lock ──────────────────────────────────────────────────
+  function lockScreen() {
+    const setup = S.owner && S.owner.setup;
+    let body;
+    if (setup === 'missing') {
+      body = alertBox('warn', 'Master is not set up yet', 'It needs its own owner password, different from the shop password. Add STOCK_OWNER_PASSWORD on the server (Railway), then come back.');
+    } else if (setup === 'same') {
+      body = alertBox('bad', 'The owner password is the same as the shop password', 'Workers could open Master with it. Change STOCK_OWNER_PASSWORD on the server to a different password.');
+    } else {
+      body = `<form class="card stack" data-form="unlock">
+        <label class="field"><span>Owner password</span><input type="password" name="password" autocomplete="current-password" required></label>
+        ${S.ui.ownerError ? `<p class="error" role="alert">${esc(S.ui.ownerError)}</p>` : ''}
+        <button class="btn btn-primary btn-block btn-big" type="submit"${S.online ? '' : ' disabled'}>Unlock Master</button>
+        ${S.online ? '' : '<p class="small muted">Unlocking needs a connection.</p>'}
+      </form>`;
+    }
+    return `<section class="screen">
+      ${switcher('master')}
+      <div class="lock-hero"><span class="lock-mark">${ICON.lock}</span>
+        <h1 class="screen-title">Master is for the owner</h1>
+        <p class="muted">Inventory, exhibitions, stock counts, profit and GST.</p></div>
+      ${body}
+      <p class="small muted center">Master locks again after 10 minutes without use, or as soon as this phone goes back to Record or Sale.</p>
+    </section>`;
+  }
+
+  // ── Master: home ──────────────────────────────────────────────────────
+  SCREENS.master = () => {
+    const m = S.master;
+    const t = todayTotals();
+    const localStock = Object.values(S.pieces).filter((p) => p.st === 'IN_STOCK').length;
+    const attention = [];
+    ((m && m.attention) || []).forEach((a) => {
+      const target = { exhibition: `exhibition-${a.exhibition_id}`, missing: 'count' }[a.kind];
+      const record = a.kind === 'tags' || a.kind === 'photo';
+      attention.push(listRow({
+        act: target ? 'go' : null, to: target, href: a.kind === 'old' ? '/stock/dashboard#pieces' : null,
+        title: a.title, detail: a.kind === 'photo' ? `${a.detail} Added in Record.` : a.detail,
+        dot: a.kind === 'missing' ? 'bad' : (record ? 'off' : 'warn'),
+      }));
+    });
+    const tile = (attrs, icon, title, detail) => `<${attrs.href ? `a href="${attrs.href}"` : `button type="button" data-act="go" data-to="${attrs.to}"`} class="tile">
+      ${icon}<span><strong>${title}</strong><span>${detail}</span></span></${attrs.href ? 'a' : 'button'}>`;
+    return `<section class="screen">
+      ${switcher('master')}
+      ${topBar('Master', {
+        sub: `${esc(fmtDay(Date.now(), { weekday: 'short', day: 'numeric', month: 'short' }))} · unlocked`,
+        right: `<button class="btn btn-small" data-act="lockMaster">${ICON.lock}Lock</button>`,
+      })}
+      ${notesFor('master')}
+      <section class="ink-card" aria-label="Today">
+        <div><span class="eyebrow">Sold today</span><span class="big">${inr(t.paise)}</span>
+          <span class="small">${count(t.pieces, 'piece')}${m ? ` · margin ${inr(m.margin_today_paise)}` : ''}</span></div>
+        <div><span class="eyebrow">In stock</span><span class="big">${(m ? m.in_stock : localStock).toLocaleString('en-IN')}</span>
+          <span class="small">${m ? `pieces · ${inrShort(m.stock_cost_paise)} at cost` : 'pieces'}</span></div>
+      </section>
+      <nav class="tiles" aria-label="Master tasks">
+        ${tile({ to: 'inventory' }, ICON.list, 'Inventory', 'Find any piece')}
+        ${tile({ to: 'exhibitions' }, ICON.show, 'Exhibitions', 'Pieces out and back')}
+        ${tile({ to: 'count' }, ICON.count, 'Count stock', 'Scan one rack')}
+        ${tile({ href: '/stock/dashboard' }, ICON.chart, 'Profit and GST', 'Each month, for the accountant')}
+      </nav>
+      <nav class="links" aria-label="More">
+        <a href="/stock/dashboard#suppliers">Suppliers</a>
+        <a href="/stock/dashboard#customers">Customers</a>
+        <button type="button" data-act="go" data-to="settings">Settings</button>
+      </nav>
+      ${attention.length ? `<section class="stack tight" aria-labelledby="attn"><h2 class="section-title" id="attn">Needs attention</h2><div class="list">${attention.join('')}</div></section>` : (m ? '' : '<p class="muted small">Loading…</p>')}
+    </section>`;
+  };
+
+  // ── Master: inventory ─────────────────────────────────────────────────
+  const STATUS_NAME = { IN_STOCK: 'In stock', SOLD: 'Sold', MISSING: 'Missing' };
+
+  function invSub() {
+    const d = S.inv.data;
+    if (!d) return 'Search by code, name, size or supplier';
+    return `${count(d.total, 'piece')} · ${inrShort(d.price_paise)} at tag price · ${inrShort(d.cost_paise)} at cost`;
+  }
+
+  function invResults() {
+    const inv = S.inv;
+    if (inv.error) return alertBox('bad', 'Could not load the pieces', inv.error);
+    const d = inv.data;
+    if (!d) return '<p class="muted small">Loading…</p>';
+    if (!d.pieces.length) return '<p class="muted">No pieces match.</p>';
+    const rows = d.pieces.map((p) => `<div class="item"><span class="what">
+        <span><span class="code">${esc(p.code)}</span> ${esc(p.title)}</span>
+        <span class="small muted">${esc([p.size ? `Size ${p.size}` : '', p.status === 'IN_STOCK' ? p.place : STATUS_NAME[p.status], p.supplier].filter(Boolean).join(' · '))}</span></span>
+      <span class="num-col"><span class="price">${inr(p.price_paise)}</span><span class="small muted">cost ${inr(p.cost_paise)}</span></span></div>`).join('');
+    const more = d.total > d.pieces.length ? `<p class="small muted">Showing the newest ${d.pieces.length}. Search to narrow it down.</p>` : '';
+    return `<div class="list">${rows}</div>${more}`;
+  }
+
+  let invTimer = null;
+  let invSeq = 0;
+  async function loadInventory() {
+    const seq = ++invSeq;
+    S.inv.error = '';
+    try {
+      const qs = new URLSearchParams({ q: S.inv.q, status: S.inv.status });
+      const d = await api('/stock/api/reports/pieces?' + qs);
+      if (seq === invSeq) S.inv.data = d;
+    } catch (e) {
+      if (seq === invSeq && e.status !== 403) S.inv.error = e.message;
+    }
+    if (seq === invSeq) paintInventory();
+  }
+
+  function paintInventory() {
+    const results = document.getElementById('inv-results');
+    if (results) results.innerHTML = invResults();
+    const sub = document.getElementById('inv-sub');
+    if (sub) sub.textContent = invSub();
+  }
+
+  SCREENS.inventory = () => {
+    const inv = S.inv;
+    const statuses = [['IN_STOCK', 'In stock'], ['SOLD', 'Sold'], ['MISSING', 'Missing'], ['', 'All']];
+    const camera = 'BarcodeDetector' in window ? `<button type="button" class="icon-btn" data-act="camera" aria-label="Scan with the camera">${ICON.camera}</button>` : '';
+    return `<section class="screen">
+      ${switcher('master')}
+      ${topBar('Inventory', { back: 'master', sub: `<span id="inv-sub">${esc(invSub())}</span>` })}
+      <form class="scan" data-form="inv" role="search" autocomplete="off">
+        <input id="inv-q" type="search" value="${esc(inv.q)}" placeholder="Code, name, size or supplier" aria-label="Search pieces" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+        ${camera}</form>
+      <div class="picks" role="group" aria-label="Show">${statuses.map(([id, label]) => `<button class="pick" data-act="invStatus" data-id="${id}" aria-pressed="${inv.status === id}">${label}</button>`).join('')}</div>
+      <div id="inv-results" class="stack tight">${invResults()}</div>
+    </section>`;
+  };
+
+  // ── Master: exhibitions ───────────────────────────────────────────────
+  SCREENS.exhibitions = () => {
+    const list = S.exList.length ? S.exList : S.exhibitions;
+    const open = list.filter((e) => e.status === 'OPEN');
+    const closed = list.filter((e) => e.status !== 'OPEN');
+    const card = (e) => `<button class="alert" data-act="go" data-to="exhibition-${e.id}"><span class="bar" style="background:var(--accent)"></span>
+      <span class="what"><strong>${esc(e.name)}</strong><span class="small muted">${esc(dateRange(e))}${e.sold != null ? ` · ${e.sold} sold of ${e.taken}${e.still_out ? ` · ${e.still_out} still out` : ''}` : ''}</span></span>
+      ${e.left_paise != null ? `<span class="price">${e.left_paise >= 0 ? '+' : ''}${inr(e.left_paise)}</span>` : ''}</button>`;
+    const form = S.ui.newEx ? `<form class="card stack" data-form="newEx">
+        <label class="field"><span>Name</span><input type="text" name="name" required placeholder="e.g. Hilife Exhibition"></label>
+        <div class="grid-2"><label class="field"><span>First day</span><input type="date" name="start"></label>
+          <label class="field"><span>Last day</span><input type="date" name="end"></label></div>
+        <label class="field"><span>Stall fee, with GST (₹)</span><input type="number" inputmode="numeric" name="stall_fee_inr" min="0"></label>
+        <button class="btn btn-primary btn-block" type="submit">Create exhibition</button>
+        <button class="btn btn-quiet" type="button" data-act="toggleNewEx">Cancel</button></form>`
+      : '<button class="btn btn-primary btn-block" data-act="toggleNewEx">New exhibition</button>';
+    return `<section class="screen">${switcher('master')}${topBar('Exhibitions', { back: 'master', sub: 'Each show is its own stock place' })}
+      ${open.length ? `<section class="stack tight"><h2 class="section-title">On now</h2>${open.map(card).join('')}</section>` : ''}
+      ${form}
+      ${closed.length ? `<section class="stack tight"><h2 class="section-title">Earlier exhibitions</h2>${closed.map(card).join('')}</section>` : ''}
+    </section>`;
+  };
+
+  function dateRange(e) {
+    if (!e.start) return 'No dates';
+    const a = fmtDay(e.start + 'T12:00:00+05:30', { day: 'numeric', month: 'short' });
+    const b = e.end && e.end !== e.start ? fmtDay(e.end + 'T12:00:00+05:30', { day: 'numeric', month: 'short' }) : '';
+    return b ? `${a} – ${b}` : a;
+  }
+
+  function exhibitionView(id) {
+    const base = S.exhibitions.find((e) => e.id === id) || S.exList.find((e) => e.id === id);
+    if (!base) return `<section class="screen">${switcher('master')}${topBar('Exhibition', { back: 'exhibitions' })}<p class="muted">Loading…</p></section>`;
+    const d = { ...base, ...(S.exDetail[id] || {}) };
+    const localOut = Object.values(S.pieces).filter((p) => p.l === d.location_id && p.st === 'IN_STOCK');
+    const stillOut = S.online && S.exDetail[id] ? d.still_out : localOut.length;
+    const open = d.status === 'OPEN';
+    const money = d.sales_paise != null ? `<div class="card stack">
+        <div class="spread"><span>Sales</span><span class="price">${inr(d.sales_paise)}</span></div>
+        <div class="spread"><span>Cost of the ${count(d.sold, 'piece')}</span><span class="price">${inr(-d.cost_paise)}</span></div>
+        <div class="spread"><span>Stall fee</span><span class="price">${inr(-d.stall_fee_paise)}</span></div>
+        <div class="spread" style="border-top:1px solid var(--line-soft);padding-top:10px"><strong>Left after cost and fee</strong>
+          <strong class="price">${d.left_paise >= 0 ? '+' : ''}${inr(d.left_paise)}</strong></div>
+        <p class="small muted">Before staff, travel and GST.</p></div>` : '';
+    const confirm = S.ui.confirmClose === id ? `<div class="confirm"><strong>Close ${esc(d.name)}?</strong>
+        <p class="small">${stillOut ? `${count(stillOut, 'piece')} not scanned back will be marked missing.` : 'Every piece is back.'} Sales already saved stay counted.</p>
+        <div class="row"><button class="btn btn-danger btn-small" data-act="closeEx" data-id="${id}">Close it</button>
+        <button class="btn btn-small" data-act="cancelClose">Keep it open</button></div></div>` : '';
+    const missing = (d.missing_codes || []).length
+      ? alertBox('bad', `${count(d.missing_codes.length, 'piece')} missing after the show`, d.missing_codes.slice(0, 12).join(', ') + (d.missing_codes.length > 12 ? ' …' : '')) : '';
+    return `<section class="screen">
+      ${switcher('master')}
+      ${topBar(d.name, { back: 'exhibitions', sub: `${esc(dateRange(d))}${open ? '' : ' · closed'}` })}
+      <section class="card stats three" aria-label="Pieces">
+        <div><span class="section-title">Taken</span><span class="mid">${d.taken != null ? d.taken : '—'}</span></div>
+        <div><span class="section-title">Sold</span><span class="mid">${d.sold != null ? d.sold : '—'}</span></div>
+        <div><span class="section-title">Still out</span><span class="mid">${stillOut}</span></div>
+      </section>
+      ${money}
+      ${missing}
+      ${open ? `<div class="actions">
+        <button class="btn btn-primary btn-block" data-act="exScan" data-mode="out" data-id="${id}">Scan pieces out</button>
+        <button class="btn btn-block" data-act="exScan" data-mode="in" data-id="${id}">Scan ${stillOut ? stillOut + ' ' : ''}back in</button>
+        <p class="small muted">Anything not scanned back is flagged as missing when you close the exhibition, so nothing quietly disappears after a show.</p>
+        ${confirm || `<button class="btn btn-quiet" data-act="askClose" data-id="${id}">Close the exhibition</button>`}
+      </div>` : ''}
+    </section>`;
+  }
+
+  // Scanning pieces out to / back from a show
+  SCREENS.scan = () => {
+    const scan = S.scan;
+    if (!scan) return SCREENS.exhibitions();
+    const show = S.exhibitions.find((e) => e.id === scan.exhibition_id) || { name: 'the exhibition' };
+    const out = scan.mode === 'out';
+    const rows = scan.codes.slice().reverse().map((c) => {
+      const p = S.pieces[c];
+      let note = '';
+      if (!p) note = '<span class="error">Not in the stock list</span>';
+      else if (p.st === 'SOLD') note = '<span class="error">Already sold</span>';
+      else if (out && p.l === show.location_id) note = 'Already at the show';
+      else note = esc(`from ${locName(p.l)}`);
+      return `<div class="item"><span class="what"><span><span class="code">${esc(c)}</span> ${esc(p ? p.t : '')}</span><span class="small muted">${note}</span></span>
+        <button class="remove" data-act="unscan" data-code="${esc(c)}" aria-label="Remove ${esc(c)}">×</button></div>`;
+    }).join('');
+    const remaining = out ? 0 : Object.values(S.pieces).filter((p) => p.l === show.location_id && p.st === 'IN_STOCK' && !scan.codes.includes(p.c)).length;
+    const places = shelfPlaces();
+    return `<section class="screen">
+      ${switcher('master')}
+      ${topBar(out ? `Taking pieces to ${show.name}` : `Back from ${show.name}`, { back: `exhibition-${scan.exhibition_id}` })}
+      ${out ? '' : `<label class="field"><span>Put them on</span><select data-bind="scan.to" data-type="int">
+        ${places.map((l) => `<option value="${l.id}" ${l.id === scan.to ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select></label>`}
+      ${scanBox('', true)}
+      <p><strong>${count(scan.codes.length, 'piece')} scanned</strong>${out ? '' : ` · ${remaining} still to scan back`}</p>
+      ${rows ? `<div class="list">${rows}</div>` : ''}
+      <div class="sticky-foot"><button class="btn btn-primary btn-block btn-big" data-act="finishScan" ${scan.codes.length ? '' : 'disabled'}>Done · ${count(scan.codes.length, 'piece')}</button>
+      <button class="btn btn-quiet" data-act="cancelScan">Cancel</button></div>
+    </section>`;
+  };
+
+  function scanForShow(code) {
+    if (S.scan.codes.includes(code)) return fail(`${code} is already scanned.`);
+    const p = S.pieces[code];
+    S.scan.codes.push(code);
+    save('scan');
+    if (!p || p.st === 'SOLD') { beep(false); render(); return `${code}: check this one`; }
+    beep(true);
+    render();
+    return `${code} scanned`;
+  }
+
+  // ── Master: count stock ───────────────────────────────────────────────
+  SCREENS.count = () => {
+    const c = S.count;
+    if (S.ui.countDone) {
+      const r = S.ui.countDone;
+      return `<section class="screen">${switcher('master')}${topBar('Count stock', { back: 'master' })}
+        <div class="card stack done-card"><div class="done-mark">${ICON.check}</div><h2 class="mid">${esc(r.name)} counted</h2>
+        <p>${count(r.scanned, 'piece')} scanned${r.missing ? `, ${count(r.missing, 'piece')} marked missing` : ', nothing missing'}${r.moved ? `, ${r.moved} moved here` : ''}.</p>
+        <p class="small muted">A missing piece goes back in stock as soon as it is scanned anywhere.</p></div>
+        <div class="actions"><button class="btn btn-primary btn-block" data-act="countAnother">Count another rack</button>
+        <button class="btn btn-block" data-act="go" data-to="master">Back to Master</button></div></section>`;
+    }
+    if (!c) {
+      const places = shelfPlaces();
+      const missing = Object.values(S.pieces).filter((p) => p.st === 'MISSING');
+      return `<section class="screen">${switcher('master')}${topBar('Count stock', { back: 'master', sub: 'Scan every piece on one rack' })}
+        <div class="stack tight"><span class="section-title">Which rack?</span><div class="picks">
+        ${places.map((l) => {
+          const n = Object.values(S.pieces).filter((p) => p.l === l.id && p.st === 'IN_STOCK').length;
+          return `<button class="pick" data-act="startCount" data-id="${l.id}">${esc(l.name)} · ${n}</button>`;
+        }).join('')}</div></div>
+        ${missing.length ? alertBox('bad', `${count(missing.length, 'piece')} missing`, missing.slice(0, 12).map((p) => `${p.c} (${locName(p.l)})`).join(', ') + (missing.length > 12 ? ' …' : '')) : ''}
+        <p class="small muted">Counting each rack once a month gives the stock value that a true profit figure needs.</p></section>`;
+    }
+    const here = loc(c.location_id) || { name: 'this rack' };
+    const scanned = new Set(c.codes);
+    const expected = Object.values(S.pieces).filter((p) => p.l === c.location_id && p.st === 'IN_STOCK');
+    const found = expected.filter((p) => scanned.has(p.c));
+    const notFound = expected.filter((p) => !scanned.has(p.c));
+    const elsewhere = c.codes.map((code) => S.pieces[code]).filter((p) => p && p.st !== 'SOLD' && (p.l !== c.location_id || p.st !== 'IN_STOCK'));
+    const unknown = c.codes.filter((code) => !S.pieces[code]);
+    const sold = c.codes.map((code) => S.pieces[code]).filter((p) => p && p.st === 'SOLD');
+    const pct = expected.length ? Math.round((found.length / expected.length) * 100) : 100;
+    const pieceRow = (p, note) => `<div class="item"><span class="what"><span><span class="code">${esc(p.c)}</span> ${esc(p.t)}</span>
+      <span class="small muted">${note}</span></span><span class="price">${inr(p.p)}</span></div>`;
+    const confirm = S.ui.confirmCount ? `<div class="confirm"><strong>Finish the count of ${esc(here.name)}?</strong>
+      <p class="small">${notFound.length ? `${count(notFound.length, 'piece')} not found will be marked missing.` : 'Every expected piece was found.'}</p>
+      <div class="row"><button class="btn btn-primary btn-small" data-act="finishCount">Finish</button><button class="btn btn-small" data-act="keepCounting">Keep scanning</button></div></div>` : '';
+    return `<section class="screen">
+      ${switcher('master')}
+      ${topBar('Count stock', { back: 'master', sub: `Counting · ${esc(here.name)}` })}
+      ${scanBox('', true)}
+      <div class="card stack"><p><strong>${found.length} of ${expected.length}</strong> expected pieces scanned</p>
+        <div class="progress"><span style="width:${pct}%"></span></div></div>
+      ${notFound.length ? `<section class="stack tight"><h2 class="section-title">Not found yet · ${notFound.length}</h2><div class="list">
+        ${notFound.slice(0, 60).map((p) => pieceRow(p, p.s ? `Size ${esc(p.s)}` : '')).join('')}</div></section>` : ''}
+      ${elsewhere.length ? `<section class="stack tight"><h2 class="section-title">Found, but listed somewhere else</h2><div class="list">
+        ${elsewhere.map((p) => pieceRow(p, `${p.st === 'MISSING' ? 'Marked missing' : 'Listed at ' + esc(locName(p.l))} · moves here when you finish`)).join('')}</div></section>` : ''}
+      ${unknown.length || sold.length ? alertBox('bad', 'Check these', [...unknown.map((u) => `${u}: not in the stock list`), ...sold.map((p) => `${p.c}: already sold`)].join(' · ')) : ''}
+      <div class="sticky-foot">${confirm || '<button class="btn btn-primary btn-block btn-big" data-act="askFinishCount">Finish count</button>'}
+        <button class="btn btn-quiet" data-act="cancelCount">Stop without saving</button></div>
+    </section>`;
+  };
+
+  function countScan(code) {
+    if (S.count.codes.includes(code)) return fail(`${code} is already counted.`);
+    S.count.codes.push(code);
+    save('count');
+    const p = S.pieces[code];
+    const ok = p && p.st !== 'SOLD';
+    beep(!!ok);
+    render();
+    return ok ? `${code} counted` : `${code}: check this one`;
+  }
+
+  // ── Master: settings ──────────────────────────────────────────────────
+  SCREENS.settings = () => {
     const shop = S.shop || {};
     const places = S.locations.filter((l) => l.kind !== 'EXHIBITION');
-    return `<section class="screen">${header('Shop settings', '')}
+    return `<section class="screen">${switcher('master')}${topBar('Settings', { back: 'master' })}
       <form class="card stack" data-form="shop"><h2 class="section-title">On the customer's bill</h2>
         <label class="field"><span>Shop name</span><input type="text" name="name" value="${esc(shop.name || 'Rangoli Boutique')}"></label>
         <label class="field"><span>Address</span><input type="text" name="address" value="${esc(shop.address || '')}"></label>
         <div class="grid-2"><label class="field"><span>GSTIN</span><input type="text" name="gstin" value="${esc(shop.gstin || '')}" autocapitalize="characters" maxlength="15"></label>
           <label class="field"><span>Phone</span><input type="tel" name="phone" value="${esc(shop.phone || '')}"></label></div>
         <button class="btn btn-primary" type="submit">Save shop details</button></form>
-      <section class="stack"><h2 class="section-title">Racks and rooms</h2>
+      <section class="stack tight"><h2 class="section-title">Racks and rooms</h2>
         <div class="list">${places.map((l) => `<div class="item"><span class="what">${esc(l.name)}</span><span class="small muted">${l.kind === 'STORE' ? 'Store room' : 'Shop'}</span></div>`).join('')}</div>
         <form class="row" data-form="place"><input type="text" name="name" placeholder="e.g. Rack 4 · Sarees" class="grow" style="flex:1 1 12rem">
           <button class="btn" type="submit">Add</button></form></section>
       <section class="card soft stack"><h2 class="section-title">On the shop laptop</h2>
-        <p class="small">Open <strong>www.rangoli-boutique.com/stock/print</strong> and leave it open. Tags sent from this phone print there.</p>
-        <p class="small"><strong>www.rangoli-boutique.com/stock/dashboard</strong> shows each month's profit and GST, suppliers, exhibitions and customers.</p></section>
-      <section class="stack"><h2 class="section-title">This phone</h2>
+        <p class="small"><strong>www.rangoli-boutique.com/stock/dashboard</strong> shows each month's profit and GST, suppliers, exhibitions and customers. It asks for the owner password too.</p>
+        <p class="small"><strong>www.rangoli-boutique.com/stock/print</strong> prints tags on the laptop's label printer, for phones without Bluetooth printing.</p></section>
+      <section class="stack tight"><h2 class="section-title">This phone</h2>
         <p class="small muted">Stock list updated ${S.since ? esc(fmtDay(S.since, { day: 'numeric', month: 'short' }) + ' ' + fmtTime(S.since)) : 'never'} · ${count(Object.keys(S.pieces).length, 'piece')} known · ${count(S.outbox.length, 'change')} waiting</p>
         <button class="btn" data-act="fullSync">Update the stock list now</button>
         <form method="post" action="/stock/logout" data-form="logout"><button class="btn btn-quiet" type="submit">Sign out of this phone</button></form>
@@ -917,6 +1298,7 @@
     if (!code) return '';
     const screen = route();
     if (screen === 'photos') return photoLookup(code);
+    if (screen === 'inventory') return invLookup(code);
     if (!S.pieces[code] && S.online) {
       // Maybe added on another device since the last update.
       pull(false).then(() => { if (S.pieces[code]) onScan(code); else dispatchScan(screen, code); }).catch(() => dispatchScan(screen, code));
@@ -925,12 +1307,21 @@
     return dispatchScan(screen, code);
   }
 
+  function invLookup(code) {
+    S.inv.q = code;
+    const input = document.getElementById('inv-q');
+    if (input) input.value = code;
+    beep(true);
+    loadInventory();
+    return code;
+  }
+
   function dispatchScan(screen, code) {
-    if (screen === 'sell') return addToSale(code);
+    if (screen === 'sale') return addToSale(code);
     if (screen === 'count' && S.count) return countScan(code);
     if (screen === 'scan' && S.scan) return scanForShow(code);
     if (screen === 'tags') return addTag(code);
-    if (screen === 'home') { go('sell'); return addToSale(code); }
+    if (screen === 'record' && !S.bill && !S.ui.reading) { const r = addTag(code); go('tags'); return r; }
     const p = S.pieces[code];
     if (!p) return fail(`${code} is not in the stock list.`);
     toast(`${code} · ${pieceLine(p)} · ${inr(p.p)} · ${p.st === 'SOLD' ? 'sold' : locName(p.l)}`);
@@ -1017,13 +1408,34 @@
     }
   }
 
+  // ── printing tags ─────────────────────────────────────────────────────
+  async function printTags() {
+    const tags = S.tags;
+    if (!tags || !tags.codes.length) return;
+    const labels = tags.codes.map((c) => S.pieces[c]).filter(Boolean).map(labelFor);
+    if (labels.length < tags.codes.length) {
+      toast('Some of these codes are not on this phone yet. Update the stock list, then print.', true);
+      return;
+    }
+    try {
+      await RP.print(labels);
+      S.tags.stage = 'check';
+      save('tags');
+    } catch (e) {
+      toast(e.message, true);
+    }
+    render();
+  }
+
   // ── actions ───────────────────────────────────────────────────────────
   const ACT = {
     go: (d) => go(d.to),
+    view: (d) => go(entryFor(d.to)),
     sync: () => syncNow({ home: true }),
     fullSync: () => { toast('Updating…'); syncNow({ full: true }).then(() => toast('Stock list updated.')); },
     camera: () => openCamera(),
     dismiss: (d) => { S.notes = S.notes.filter((n) => n.id !== d.id); save('notes'); render(); },
+    lockMaster: () => { lockOwner(true); render(); },
 
     where: (d) => { S.sell.where = d.id ? parseInt(d.id, 10) : null; save('sell'); render(); },
     pay: (d) => { S.sell.payment = d.id; save('sell'); render(); },
@@ -1053,10 +1465,17 @@
     manualBill: () => {
       const place = shelfPlaces()[0];
       S.bill = { bill_id: null, supplier: '', bill_no: '', bill_date: todayIST(), total_inr: '', location_id: place ? place.id : null, lines: [blankLine()] };
+      S.ui.editBill = true;
       save('bill'); render();
     },
+    editBill: () => { S.ui.editBill = !S.ui.editBill; render(); },
     addLine: () => { S.bill.lines.push(blankLine()); save('bill'); render(); },
     dropLine: (d) => { S.bill.lines.splice(parseInt(d.line, 10), 1); save('bill'); render(); },
+    useSuggested: (d) => {
+      const line = S.bill.lines[parseInt(d.line, 10)];
+      const f = lineFigures(line);
+      if (f.cost) { line.price_inr = String(suggestPrice(f.cost) / 100); save('bill'); render(); }
+    },
     size: (d) => {
       const line = S.bill.lines[parseInt(d.line, 10)];
       line.sizes = line.sizes || {};
@@ -1065,16 +1484,17 @@
       save('bill'); render();
     },
     discardBill: () => {
-      if (S.ui.confirmDiscard) { S.bill = null; S.ui.confirmDiscard = false; save('bill'); render(); return; }
+      if (S.ui.confirmDiscard) { S.bill = null; S.ui.confirmDiscard = false; S.ui.editBill = false; save('bill'); render(); return; }
       S.ui.confirmDiscard = true;
       toast('Tap "Start again" once more to throw this bill away.');
       setTimeout(() => { S.ui.confirmDiscard = false; }, 4000);
     },
     saveBill: async (d, el) => {
       const bill = S.bill;
+      if (!String(bill.supplier || '').trim()) { S.ui.editBill = true; render(); toast('Add the supplier\'s name.', true); return; }
       for (const [n, line] of bill.lines.entries()) {
         const f = lineFigures(line);
-        if (!line.title.trim()) { toast(`Line ${n + 1}: add the name for the tag.`, true); return; }
+        if (!String(line.title || '').trim()) { toast(`Line ${n + 1}: add the name for the tag.`, true); return; }
         if (!f.price) { toast(`Line ${n + 1}: add the selling price.`, true); return; }
         if (!f.cost) { toast(`Line ${n + 1}: add the cost.`, true); return; }
         if (f.sized && f.sized !== f.quantity) { toast(`Line ${n + 1}: the sizes add up to ${f.sized}, not ${f.quantity}.`, true); return; }
@@ -1085,7 +1505,8 @@
       try {
         const saved = await api('/stock/api/bills', { method: 'POST', json: bill });
         S.bill = null;
-        S.tags = { codes: saved.codes, sent: false, preview: saved.codes[0] };
+        S.ui.editBill = false;
+        S.tags = { codes: saved.codes, stage: 'list', preview: saved.codes[0] };
         save('bill', 'tags');
         await syncNow({ home: true });
         toast(`${count(saved.codes.length, 'piece')} saved.`);
@@ -1101,17 +1522,48 @@
     clearTags: () => { S.tags = null; save('tags'); render(); },
     tagUntagged: () => {
       const codes = Object.values(S.pieces).filter((p) => p.st === 'IN_STOCK' && !p.tag).map((p) => p.c).slice(0, 500);
-      S.tags = { codes, sent: false, preview: codes[0] }; save('tags'); render();
+      if (!codes.length) { toast('Every piece in stock has a printed tag.'); return; }
+      S.tags = { codes, stage: 'list', preview: codes[0] };
+      save('tags');
+      go('tags');
     },
-    sendTags: async (d, el) => {
-      if (!S.online) { toast('Sending tags needs a connection.', true); return; }
+    printTags: () => printTags(),
+    tagsPrinted: () => {
+      queue({ ref: newRef(), kind: 'tags', at: nowIso(), codes: S.tags.codes.slice() });
+      S.tags.stage = 'done';
+      S.tags.via = 'bluetooth';
+      save('tags');
+      render();
+    },
+    sendToLaptop: async (d, el) => {
+      if (!S.online) { toast('Sending tags to the laptop needs a connection.', true); return; }
       el.disabled = true;
       try {
         await api('/stock/api/print-jobs', { method: 'POST', json: { codes: S.tags.codes } });
-        S.tags.sent = true; save('tags'); render();
+        S.tags.stage = 'done';
+        S.tags.via = 'laptop';
+        save('tags');
+        api('/stock/api/printer').then((p) => { S.printer = p; render(); }).catch(() => {});
+        render();
       } catch (e) { toast(e.message, true); el.disabled = false; }
     },
-    tagsDone: () => { S.tags = null; save('tags'); go('home'); },
+    tagsDone: () => { S.tags = null; save('tags'); go('record'); },
+    tagsToPhotos: () => { S.tags = null; save('tags'); go('photos'); },
+    choosePrinter: () => {
+      RP.choose().then((ok) => { if (ok) toast(`Connected to ${RP.state.name}.`); }).catch((e) => toast(e.message, true));
+    },
+    forgetPrinter: () => { RP.forget(); toast('Printer forgotten.'); },
+    testPrint: () => {
+      RP.print([{ code: 'D-1000-1', title: 'Test tag', size: 'M', price_paise: 380000 }])
+        .then(() => toast('Test tag sent to the printer.'))
+        .catch((e) => toast(e.message, true));
+    },
+
+    invStatus: (d) => {
+      S.inv.status = d.id;
+      document.querySelectorAll('[data-act="invStatus"]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.id === d.id)));
+      loadInventory();
+    },
 
     toggleNewEx: () => { S.ui.newEx = !S.ui.newEx; render(); },
     exScan: (d) => {
@@ -1139,7 +1591,6 @@
         await flush();
         S.exDetail[id] = await api(`/stock/api/exhibitions/${id}/close`, { method: 'POST', json: {} });
         S.ui.confirmClose = null;
-        save('exDetail');
         await syncNow({ home: true });
       } catch (e) { toast(e.message, true); }
     },
@@ -1173,13 +1624,33 @@
       const again = document.getElementById('scan-input');
       if (again) again.focus();
     },
+    inv: () => { clearTimeout(invTimer); loadInventory(); },
+    unlock: async (form) => {
+      const input = form.querySelector('input[name="password"]');
+      const button = form.querySelector('button[type="submit"]');
+      button.disabled = true;
+      button.textContent = 'Checking…';
+      try {
+        const info = await api('/stock/api/owner/unlock', { method: 'POST', json: { password: input.value } });
+        input.value = '';
+        S.ui.ownerError = '';
+        setOwner(info);
+        if (input === document.activeElement) input.blur();
+        render();
+        loadMasterData(route());
+      } catch (e) {
+        S.ui.ownerError = e.message;
+        input.value = '';
+        input.blur();
+        render();
+      }
+    },
     newEx: async (form) => {
       const data = Object.fromEntries(new FormData(form));
       try {
         const ex = await api('/stock/api/exhibitions', { method: 'POST', json: data });
         S.ui.newEx = false;
         S.exDetail[ex.id] = ex;
-        save('exDetail');
         await syncNow({ home: false });
         go(`exhibition-${ex.id}`);
       } catch (e) { toast(e.message, true); }
@@ -1196,7 +1667,7 @@
         await syncNow({ home: false }); toast('Added.');
       } catch (e) { toast(e.message, true); }
     },
-    logout: (form) => {
+    logout: () => {
       if (S.outbox.length && !S.ui.confirmLogout) {
         S.ui.confirmLogout = true;
         toast(`${count(S.outbox.length, 'change')} not sent yet. Tap Sign out again to sign out anyway.`, true);
@@ -1221,7 +1692,7 @@
 
   function live() {
     const screen = route();
-    if (screen === 'sell' && !S.sell.done) {
+    if (screen === 'sale' && !S.sell.done) {
       const t = saleTotals(S.sell.items);
       const total = document.getElementById('sell-total');
       if (total) total.textContent = inr(t.total);
@@ -1234,22 +1705,16 @@
         if (chip) { const r = gstRate(i.price); chip.textContent = `${r}% GST`; chip.className = `gst ${r === 18 ? 'high' : ''}`; }
       });
     }
-    if (screen === 'add' && S.bill) {
+    if (screen === 'record' && S.bill) {
       S.bill.lines.forEach((line, n) => {
         const f = lineFigures(line);
-        const chip = document.getElementById(`gst-${n}`);
-        if (chip) {
-          chip.textContent = f.price ? (f.rate === 18 ? 'Above ₹2,500: 18% GST' : '₹2,500 or less: 5% GST') : 'GST from the price';
-          chip.className = `gst ${f.rate === 18 && f.price ? 'high' : ''}`;
-        }
-        const keep = document.getElementById(`keep-${n}`);
-        if (keep) keep.textContent = keepLabel(f);
+        const notes = document.getElementById(`price-notes-${n}`);
+        if (notes) notes.innerHTML = priceNotes(f, n);
         const sum = document.getElementById(`sizesum-${n}`);
         if (sum) sum.innerHTML = sizeLabel(f);
       });
-      const pieces = S.bill.lines.reduce((s, l) => s + (parseInt(l.quantity, 10) || 0), 0);
       const button = document.getElementById('save-bill');
-      if (button) button.textContent = `Save ${count(pieces, 'piece')} and print tags`;
+      if (button) button.textContent = `Save and print ${count(billPieces(S.bill), 'tag')}`;
       const summary = document.getElementById('bill-summary');
       if (summary) summary.textContent = billSummary(S.bill);
     }
@@ -1271,6 +1736,12 @@
   });
   document.addEventListener('input', (e) => {
     const el = e.target;
+    if (el.id === 'inv-q') {
+      S.inv.q = el.value;
+      clearTimeout(invTimer);
+      invTimer = setTimeout(loadInventory, 250);
+      return;
+    }
     if (el.dataset && el.dataset.bind && el.tagName !== 'SELECT') {
       setPath(el.dataset.bind, el.value, el.dataset.type);
       live();
@@ -1278,6 +1749,16 @@
   });
   document.addEventListener('change', (e) => {
     const el = e.target;
+    if (el.dataset && el.dataset.printer) {
+      const key = el.dataset.printer;
+      if (el.type === 'checkbox') RP.settings[key] = el.checked;
+      else if (key === 'darkness') RP.settings[key] = Math.max(1, Math.min(15, parseInt(el.value, 10) || 8));
+      else RP.settings[key] = parseInt(el.value, 10) || 203;
+      RP.saveSettings();
+      el.blur();
+      render();
+      return;
+    }
     if (el.dataset && el.dataset.bind && el.tagName === 'SELECT') {
       setPath(el.dataset.bind, el.value, el.dataset.type);
       render();
@@ -1289,60 +1770,125 @@
       if (el.dataset.file === 'product') uploadProductPhoto(el.dataset.dress, file);
     }
   });
+  // Keep a <details> open across redraws.
+  document.addEventListener('toggle', (e) => {
+    const el = e.target;
+    if (el.dataset && el.dataset.keep) S.ui[el.dataset.keep] = el.open;
+  }, true);
+  // Using Master keeps it unlocked.
+  ['pointerdown', 'keydown', 'input'].forEach((type) => document.addEventListener(type, () => {
+    if (viewOf(route()) === 'master') touchOwner();
+  }, true));
 
   // ── rendering ─────────────────────────────────────────────────────────
   const $app = document.getElementById('app');
+  const THEME = { record: '#2f5f5a', sale: '#7a3b3f', master: '#3a322b' };
   let lastRoute = null;
 
   function render() {
     const name = route();
-    const m = /^exhibition-(\d+)$/.exec(name);
-    const html = m ? exhibitionView(parseInt(m[1], 10)) : (SCREENS[name] || SCREENS.home)();
+    const view = viewOf(name);
+    if (document.body.dataset.view !== view) {
+      document.body.dataset.view = view;
+      const meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) meta.setAttribute('content', THEME[view]);
+    }
+    let html;
+    if (view === 'master' && !ownerOpen()) {
+      html = lockScreen();
+    } else {
+      const m = /^exhibition-(\d+)$/.exec(name);
+      html = m ? exhibitionView(parseInt(m[1], 10)) : SCREENS[name]();
+    }
     const changed = name !== lastRoute;
     const focused = document.activeElement && document.activeElement.id;
     $app.innerHTML = html;
     if (changed) { window.scrollTo(0, 0); lastRoute = name; }
+    const tag = document.getElementById('tag-canvas');
+    if (tag && S.pieces[tag.dataset.code] && RP.draw) {
+      try { RP.draw(labelFor(S.pieces[tag.dataset.code]), tag); } catch (e) { /* preview only */ }
+    }
     const scan = document.getElementById('scan-input');
     if (scan && (changed || focused === 'scan-input') && !S.ui.reading) {
       // Keep the box ready for the Bluetooth scanner without popping the
       // keyboard up on every screen change.
       if (focused === 'scan-input' || window.matchMedia('(pointer: fine)').matches) scan.focus();
     }
+    if (focused === 'inv-q') {
+      const q = document.getElementById('inv-q');
+      if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
+    }
+  }
+
+  function loadMasterData(name) {
+    if (!S.online || !ownerOpen()) return;
+    const m = /^exhibition-(\d+)$/.exec(name);
+    if (m) {
+      const id = parseInt(m[1], 10);
+      flush().then(() => api(`/stock/api/exhibitions/${id}`)).then((d) => { S.exDetail[id] = d; if (!busyTyping()) render(); }).catch(() => {});
+    } else if (name === 'exhibitions') {
+      api('/stock/api/exhibitions').then((d) => { S.exList = d.exhibitions; if (!busyTyping()) render(); }).catch(() => {});
+    } else if (name === 'settings') {
+      api('/stock/api/shop').then((d) => { S.shop = d; save('shop'); render(); }).catch(() => {});
+    } else if (name === 'inventory') {
+      loadInventory();
+    } else if (name === 'master') {
+      syncNow({ home: false });
+      api('/stock/api/master').then((d) => { S.master = d; if (route() === 'master' && !busyTyping()) render(); }).catch(() => {});
+    }
   }
 
   function onRoute() {
+    const raw = (location.hash || '').slice(1);
     const name = route();
+    if (raw !== name) history.replaceState(null, '', '#' + name);
+    const view = viewOf(name);
+    if (view !== 'master') {
+      store.set('lastView', view);
+      if (S.owner && S.owner.unlocked) lockOwner(true); // leaving Master locks it
+    }
     S.ui.confirmClose = null;
     S.ui.confirmCount = false;
     render();
     if (!S.online) return;
-    const m = /^exhibition-(\d+)$/.exec(name);
-    if (m) {
-      const id = parseInt(m[1], 10);
-      flush().then(() => api(`/stock/api/exhibitions/${id}`)).then((d) => { S.exDetail[id] = d; save('exDetail'); render(); }).catch(() => {});
-    } else if (name === 'exhibitions') {
-      api('/stock/api/exhibitions').then((d) => { S.exList = d.exhibitions; save('exList'); render(); }).catch(() => {});
-    } else if (name === 'tags') {
-      api('/stock/api/printer').then((d) => { S.printer = d; render(); }).catch(() => {});
-    } else if (name === 'more') {
-      api('/stock/api/shop').then((d) => { S.shop = d; save('shop'); render(); }).catch(() => {});
-    } else if (name === 'home' || name === 'photos') {
-      syncNow({ home: true });
+    if (view === 'master') { loadMasterData(name); return; }
+    if (name === 'tags') {
+      api('/stock/api/printer').then((d) => { S.printer = d; if (route() === 'tags' && !busyTyping()) render(); }).catch(() => {});
+      if (RP.supported && RP.settings.deviceId && RP.state.status === 'idle') RP.reconnect(); // the printer chosen before
     }
+    syncNow({ home: true });
   }
+
+  RP.onChange(() => { if (route() === 'tags' && !busyTyping()) render(); });
 
   window.addEventListener('hashchange', onRoute);
   window.addEventListener('online', () => { S.online = true; syncNow({ home: true }); });
   window.addEventListener('offline', () => setOnline(false));
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') syncNow({ home: route() === 'home' }); });
-  setInterval(() => { if (document.visibilityState === 'visible') syncNow({ home: route() === 'home' }); }, 30000);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    checkIdle();
+    syncNow({ home: true });
+  });
+  setInterval(checkIdle, 15000);
+  setInterval(() => { if (document.visibilityState === 'visible') syncNow({ home: true }); }, 30000);
 
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('/stock/sw.js', { scope: '/stock' }).catch(() => {});
   }
 
-  render();
+  checkIdle();
   onRoute();
   if (!S.shop) api('/stock/api/shop').then((d) => { S.shop = d; save('shop'); }).catch(() => {});
+  // Ask the server whether Master is unlocked here (say, after the dashboard).
+  api('/stock/api/owner').then((info) => {
+    const was = ownerOpen();
+    if (viewOf(route()) === 'master') {
+      setOwner(info);
+    } else {
+      setOwner({ setup: info.setup, unlocked: false });
+      if (info.unlocked) api('/stock/api/owner/lock', { method: 'POST', json: {} }).catch(() => {});
+    }
+    if (ownerOpen() !== was && viewOf(route()) === 'master') { render(); loadMasterData(route()); }
+  }).catch(() => {});
   syncNow({ full: true, home: true });
 })();

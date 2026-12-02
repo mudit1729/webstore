@@ -30,10 +30,13 @@
   const clock = () => new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit' });
   const STATUS = { IN_STOCK: 'In stock', SOLD: 'Sold', MISSING: 'Missing' };
 
-  async function api(path, body) {
+  // background: a refresh nobody asked for, which doesn't keep Master unlocked.
+  async function api(path, body, background) {
+    const headers = body ? { 'X-Stock-App': '1', 'Content-Type': 'application/json' } : {};
+    if (background) headers['X-Stock-Background'] = '1';
     const res = await fetch(path, {
       method: body ? 'POST' : 'GET',
-      headers: body ? { 'X-Stock-App': '1', 'Content-Type': 'application/json' } : {},
+      headers,
       body: body ? JSON.stringify(body) : undefined,
       credentials: 'same-origin',
       cache: 'no-store',
@@ -41,6 +44,10 @@
     if (res.status === 401) {
       location.href = '/stock/login?next=' + encodeURIComponent('/stock/dashboard' + location.hash);
       throw new Error('Signed out');
+    }
+    if (res.status === 403) {
+      location.href = '/stock/unlock?next=/stock/dashboard';
+      throw new Error('Master is locked');
     }
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'The server did not answer. Try again.');
@@ -62,7 +69,7 @@
   async function loadOverview(quiet) {
     if (!quiet) view.innerHTML = '<p class="boot">Loading…</p>';
     try {
-      report = await api('/stock/api/reports/month' + (month ? '?month=' + encodeURIComponent(month) : ''));
+      report = await api('/stock/api/reports/month' + (month ? '?month=' + encodeURIComponent(month) : ''), null, quiet);
       month = report.month;
       if (current === 'overview') drawOverview();
     } catch (err) {
@@ -361,6 +368,11 @@
   }, 60000);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && current === 'overview' && !editingCosts && report) loadOverview(true);
+  });
+
+  document.getElementById('lock').addEventListener('click', async () => {
+    try { await api('/stock/api/owner/lock', {}); } catch (e) { /* locked either way */ }
+    location.href = '/stock';
   });
 
   route();

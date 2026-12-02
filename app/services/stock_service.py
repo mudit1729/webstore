@@ -234,13 +234,14 @@ def _location(location_id, allow_closed_exhibition: bool = False) -> StockLocati
 
 # ── pieces for the phone ───────────────────────────────────────────────
 def piece_dict(piece: Piece) -> dict:
+    """A piece as the phone keeps it. No cost: workers' phones get this list,
+    and cost and margin are for the owner (Master view and dashboard)."""
     return {
         "c": piece.code,
         "d": piece.product.dress_id,
         "t": piece.product.title,
         "s": piece.size,
         "p": piece.price_paise,
-        "k": piece.cost_paise,
         "st": piece.status,
         "l": piece.location_id,
         "tag": piece.tag_printed_at is not None,
@@ -264,7 +265,10 @@ def sync_payload(since: str | None) -> dict:
         "full": full,
         "pieces": [piece_dict(p) for p in query.order_by(Piece.id).all()],
         "locations": list_locations(),
-        "exhibitions": [exhibition_dict(ex) for ex in Exhibition.query.order_by(Exhibition.id.desc()).limit(20)],
+        "exhibitions": [
+            {k: v for k, v in exhibition_dict(ex).items() if k != "stall_fee_paise"}
+            for ex in Exhibition.query.order_by(Exhibition.id.desc()).limit(20)
+        ],
     }
 
 
@@ -664,7 +668,20 @@ def _apply_count(op: dict, ref: str, at: datetime) -> dict:
     return {"location": location.name, "missing": missing, "moved_here": moved_here, "problems": problems}
 
 
-OP_HANDLERS = {"sale": _apply_sale, "move": _apply_move, "count": _apply_count}
+def _apply_tags(op: dict, ref: str, at: datetime) -> dict:
+    """Tags printed on the phone's Bluetooth printer."""
+    pieces = _pieces_by_code(op.get("codes"))
+    if not pieces:
+        raise StockError("No tags were listed.")
+    if len(pieces) > 500:
+        raise StockError("At most 500 tags at a time.")
+    problems = [f"{code} is not in the stock list." for code, piece in pieces.items() if piece is None]
+    printed = mark_tags_printed([p for p in pieces.values() if p is not None], at)
+    return {"printed": printed, "problems": problems}
+
+
+OP_HANDLERS = {"sale": _apply_sale, "move": _apply_move, "count": _apply_count, "tags": _apply_tags}
+OWNER_OPS = {"move", "count"}  # need the owner's Master unlock; sales and tags don't
 REF_PATTERN = re.compile(r"^[A-Za-z0-9_-]{8,40}$")
 
 
@@ -887,21 +904,28 @@ def pending_print_jobs() -> list[dict]:
     return [print_job_dict(job) for job in jobs]
 
 
+def mark_tags_printed(pieces, at: datetime) -> int:
+    """Note the tags as printed; a design with a photo then goes on the website.
+    Doesn't commit."""
+    pieces = list(pieces)
+    products = set()
+    for piece in pieces:
+        piece.tag_printed_at = piece.tag_printed_at or at
+        products.add(piece.product)
+    db.session.flush()
+    for product in products:
+        publish_if_ready(product)
+        refresh_product(product)
+    return len(pieces)
+
+
 def finish_print_job(job: PrintJob) -> dict:
     if job.status == "PRINTED":
         return print_job_dict(job)
     now = utcnow()
     job.status = "PRINTED"
     job.printed_at = now
-    products = set()
-    for piece in _pieces_by_code(job.codes).values():
-        if piece is not None:
-            piece.tag_printed_at = piece.tag_printed_at or now
-            products.add(piece.product)
-    db.session.flush()
-    for product in products:
-        publish_if_ready(product)
-        refresh_product(product)
+    mark_tags_printed([p for p in _pieces_by_code(job.codes).values() if p is not None], now)
     db.session.commit()
     return print_job_dict(job)
 
@@ -915,7 +939,12 @@ def printer_status() -> dict:
 
 
 # ── home screen ────────────────────────────────────────────────────────
-def home_stats() -> dict:
+WORKER_ATTENTION = {"tags", "photo"}  # Record jobs; the rest is for Master
+
+
+def home_stats(owner: bool = True) -> dict:
+    """Today's figures. Workers (owner=False) get sales and their Record
+    jobs; cost, margin and the stock checks are only for the owner."""
     now = utcnow()
     today = now.astimezone(IST).date()
     day_start = datetime(today.year, today.month, today.day, tzinfo=IST).astimezone(timezone.utc)
@@ -968,7 +997,7 @@ def home_stats() -> dict:
         attention.append({
             "kind": "tags",
             "title": f"{untagged} piece{'s' if untagged != 1 else ''} without a printed tag",
-            "detail": "Print them from Print tags.",
+            "detail": "Print them in Record.",
         })
     no_photo = (
         Product.query.filter(Product.status == "DRAFT", Product.pieces.any(Piece.status == "IN_STOCK"))
@@ -993,13 +1022,17 @@ def home_stats() -> dict:
             "detail": "Good candidates for the next exhibition or a discount.",
         })
 
-    return {
+    stats = {
         "today": today.isoformat(),
         "sold_today_paise": sum(s.total_paise for s in sales),
         "sold_today_pieces": len(sold_items),
+        "bills_today": len(sales),
         "sold_today": sold_items[:30],
         "in_stock": in_stock,
-        "stock_cost_paise": int(stock_cost),
-        "attention": attention,
+        "attention": attention if owner else [a for a in attention if a["kind"] in WORKER_ATTENTION],
         "printer": printer_status(),
     }
+    if owner:
+        stats["stock_cost_paise"] = int(stock_cost)
+        stats["margin_today_paise"] = sum(i.taxable_paise - (i.cost_paise or 0) for s in sales for i in s.items)
+    return stats

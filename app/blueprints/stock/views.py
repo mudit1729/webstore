@@ -1,8 +1,11 @@
 """Rangoli Stock: the shop's phone app, the laptop print station, the owner's
 dashboard and bills.
 
-Pages and a small JSON API under /stock, behind one shop password
-(STOCK_PASSWORD). The customer's GST bill is public at /bill/<token>.
+Pages and a small JSON API under /stock. The shop password (STOCK_PASSWORD)
+opens the workers' Record and Sale views. Master (inventory, exhibitions,
+counts, profit and GST) also needs the owner's password
+(STOCK_OWNER_PASSWORD) and locks again after 10 idle minutes. The customer's
+GST bill is public at /bill/<token>.
 """
 from __future__ import annotations
 
@@ -39,10 +42,12 @@ from app.services.image_service import validate_image
 from app.services.labels import format_inr, label_svg
 from app.services.stock_service import StockError
 
-ASSETS = ("app.js", "app.css", "print.js", "dashboard.js")
+ASSETS = ("app.js", "app.css", "print.js", "dashboard.js", "bt-print.js")
 MAX_PHOTO_SIDE = 2000
 LOCK_AFTER = 5
 LOCK_SECONDS = 15 * 60
+OWNER_IDLE_SECONDS = 10 * 60
+GRANT_SECONDS = 7 * 24 * 3600  # how long an owner's queued offline change stays valid
 
 _failures: dict[str, list[float]] = {}
 _failures_lock = threading.Lock()
@@ -79,6 +84,96 @@ def _record_failure(ip: str) -> None:
             _failures.clear()
 
 
+# ── the owner's lock on Master ─────────────────────────────────────────
+def _owner_password() -> str:
+    return current_app.config.get("STOCK_OWNER_PASSWORD") or ""
+
+
+def owner_setup() -> str:
+    """'ready', 'missing' (no owner password yet) or 'same' (it equals the shop password)."""
+    password = _owner_password()
+    if not password:
+        return "missing"
+    if hmac.compare_digest(password.encode(), _password().encode()):
+        return "same"
+    return "ready"
+
+
+def _owner_fingerprint() -> str:
+    key = current_app.config["SECRET_KEY"].encode()
+    return hmac.new(key, b"stock-owner:" + _owner_password().encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def lock_owner() -> None:
+    session.pop("stock_owner", None)
+    session.pop("stock_owner_until", None)
+
+
+def owner_unlocked(touch: bool = True) -> bool:
+    """Is Master unlocked on this device? Each use keeps it open another 10
+    minutes, except the dashboard's background refresh."""
+    if owner_setup() != "ready" or not signed_in():
+        return False
+    if not hmac.compare_digest(str(session.get("stock_owner", "")), _owner_fingerprint()):
+        return False
+    until = session.get("stock_owner_until")
+    now = time.time()
+    if not isinstance(until, (int, float)) or until < now:
+        lock_owner()
+        return False
+    if touch and request.headers.get("X-Stock-Background") != "1":
+        session["stock_owner_until"] = now + OWNER_IDLE_SECONDS
+    return True
+
+
+def _grant_for(issued: int) -> str:
+    key = current_app.config["SECRET_KEY"].encode()
+    signed = f"stock-owner-grant:{issued}:{_owner_fingerprint()}".encode()
+    return f"{issued}.{hmac.new(key, signed, hashlib.sha256).hexdigest()[:32]}"
+
+
+def grant_ok(grant) -> bool:
+    """A grant lets a count or a show scan that the owner queued while offline
+    be saved later, after Master has locked again."""
+    if owner_setup() != "ready" or not isinstance(grant, str):
+        return False
+    issued, _, _sig = grant.partition(".")
+    if not issued.isdigit():
+        return False
+    age = time.time() - int(issued)
+    if not -300 <= age <= GRANT_SECONDS:
+        return False
+    return hmac.compare_digest(grant, _grant_for(int(issued)))
+
+
+def owner_status(touch: bool = False) -> dict:
+    unlocked = owner_unlocked(touch=touch)
+    data = {"setup": owner_setup(), "unlocked": unlocked, "idle_minutes": OWNER_IDLE_SECONDS // 60}
+    if unlocked:
+        data["until"] = session["stock_owner_until"]
+        data["grant"] = _grant_for(int(time.time()))
+    return data
+
+
+def _try_owner_password(password: str) -> str | None:
+    """Unlock Master. Returns an error message, or None when unlocked."""
+    setup = owner_setup()
+    if setup == "missing":
+        return "Master has no owner password yet. Set STOCK_OWNER_PASSWORD on the server first."
+    if setup == "same":
+        return "The owner password must be different from the shop password. Change STOCK_OWNER_PASSWORD on the server."
+    ip = "owner:" + (request.remote_addr or "unknown")
+    if _locked(ip):
+        return "Too many wrong tries. Wait 15 minutes, then try again."
+    if hmac.compare_digest(str(password or "").encode(), _owner_password().encode()):
+        session["stock_owner"] = _owner_fingerprint()
+        session["stock_owner_until"] = time.time() + OWNER_IDLE_SECONDS
+        return None
+    _record_failure(ip)
+    time.sleep(1)
+    return "That is not the owner password."
+
+
 def page_login_required(fn):
     @wraps(fn)
     def wrapper(*args, **kwargs):
@@ -89,6 +184,18 @@ def page_login_required(fn):
         return fn(*args, **kwargs)
 
     return wrapper
+
+
+def owner_page(fn):
+    """A page for the owner: signed in, and Master unlocked on this device."""
+
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        if not owner_unlocked():
+            return redirect(url_for("stock.unlock", next=request.path))
+        return fn(*args, **kwargs)
+
+    return page_login_required(wrapper)
 
 
 def api(fn):
@@ -111,6 +218,18 @@ def api(fn):
             return jsonify(error=str(exc)), 400
 
     return wrapper
+
+
+def owner_api(fn):
+    """JSON endpoint for Master: everything api() checks, plus the owner's unlock."""
+
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        if not owner_unlocked():
+            return jsonify(error="owner_locked", owner=owner_status()), 403
+        return fn(*args, **kwargs)
+
+    return api(wrapper)
 
 
 @stock_bp.route("/stock/login", methods=["GET", "POST"])
@@ -144,7 +263,32 @@ def login():
 @stock_bp.route("/stock/logout", methods=["POST"])
 def logout():
     session.pop("stock_auth", None)
+    lock_owner()
     return redirect(url_for("stock.login"))
+
+
+@stock_bp.route("/stock/unlock", methods=["GET", "POST"])
+@page_login_required
+def unlock():
+    """The owner's password, for the dashboard on the laptop. The phone app
+    unlocks Master through the API instead."""
+    next_path = request.values.get("next") or "/stock/dashboard"
+    if not next_path.startswith("/stock") or next_path.startswith("//"):
+        next_path = "/stock/dashboard"
+    error, status = None, 200
+    if request.method == "POST":
+        error = _try_owner_password(request.form.get("password", ""))
+        if error is None:
+            return redirect(next_path)
+        status = 429 if error.startswith("Too many") else 401
+    elif owner_setup() != "ready":
+        error = _try_owner_password("")
+    response = Response(render_template(
+        "stock/unlock.html", error=error, next_path=next_path, setup=owner_setup(), version=asset_version(),
+    ), status)
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 # ── pages ──────────────────────────────────────────────────────────────
@@ -180,13 +324,13 @@ def print_station():
 
 
 @stock_bp.route("/stock/dashboard")
-@page_login_required
+@owner_page
 def dashboard():
     return _no_store(Response(render_template("stock/dashboard.html", version=asset_version())))
 
 
 @stock_bp.route("/stock/reports/<kind>-<int:year>-<int:month>.csv")
-@page_login_required
+@owner_page
 def report_csv(kind, year, month):
     makers = {"sales": reports.sales_csv, "purchases": reports.purchases_csv}
     if kind not in makers:
@@ -298,13 +442,62 @@ def api_sync():
 @stock_bp.route("/stock/api/home")
 @api
 def api_home():
-    return jsonify(stock.home_stats())
+    return jsonify(stock.home_stats(owner=False))
+
+
+@stock_bp.route("/stock/api/master")
+@owner_api
+def api_master():
+    return jsonify(stock.home_stats(owner=True))
+
+
+@stock_bp.route("/stock/api/owner")
+@api
+def api_owner():
+    # ?touch=1: the owner is using Master on the phone without calling the
+    # server (scanning a rack), so keep it unlocked.
+    return jsonify(owner_status(touch=request.args.get("touch") == "1"))
+
+
+@stock_bp.route("/stock/api/owner/unlock", methods=["POST"])
+@api
+def api_owner_unlock():
+    error = _try_owner_password(_json().get("password", ""))
+    if error:
+        # Not 401: the app reads 401 as "signed out of the shop".
+        status = 429 if error.startswith("Too many") else (409 if owner_setup() != "ready" else 400)
+        return jsonify(error=error, owner=owner_status()), status
+    return jsonify(owner_status())
+
+
+@stock_bp.route("/stock/api/owner/lock", methods=["POST"])
+@api
+def api_owner_lock():
+    lock_owner()
+    return jsonify(owner_status())
 
 
 @stock_bp.route("/stock/api/ops", methods=["POST"])
 @api
 def api_ops():
-    return jsonify(results=stock.apply_ops(_json().get("ops")))
+    ops = _json().get("ops")
+    if not isinstance(ops, list) or len(ops) > 200:
+        raise StockError("Send between 1 and 200 changes at a time.")
+    owner_now = None
+    results = []
+    for op in ops:
+        op = op if isinstance(op, dict) else {}
+        if op.get("kind") in stock.OWNER_OPS:
+            if owner_now is None:
+                owner_now = owner_unlocked()
+            if not (owner_now or grant_ok(op.get("grant"))):
+                results.append({
+                    "ref": str(op.get("ref") or ""), "kind": op.get("kind"), "ok": False,
+                    "error": "Only the owner can do this. Unlock Master and do it again.",
+                })
+                continue
+        results.append(stock.apply_op(op))
+    return jsonify(results=results)
 
 
 @stock_bp.route("/stock/api/bills/read", methods=["POST"])
@@ -331,14 +524,14 @@ def api_save_bill():
 
 
 @stock_bp.route("/stock/api/locations", methods=["POST"])
-@api
+@owner_api
 def api_add_location():
     data = _json()
     return jsonify(stock.add_location(data.get("name", ""), data.get("kind", "SHOP")))
 
 
 @stock_bp.route("/stock/api/exhibitions", methods=["GET", "POST"])
-@api
+@owner_api
 def api_exhibitions():
     if request.method == "POST":
         return jsonify(stock.create_exhibition(_json()))
@@ -353,13 +546,13 @@ def _exhibition(exhibition_id: int) -> Exhibition:
 
 
 @stock_bp.route("/stock/api/exhibitions/<int:exhibition_id>")
-@api
+@owner_api
 def api_exhibition(exhibition_id):
     return jsonify(stock.exhibition_summary(_exhibition(exhibition_id)))
 
 
 @stock_bp.route("/stock/api/exhibitions/<int:exhibition_id>/close", methods=["POST"])
-@api
+@owner_api
 def api_close_exhibition(exhibition_id):
     return jsonify(stock.close_exhibition(_exhibition(exhibition_id)))
 
@@ -401,43 +594,45 @@ def api_product_photo(dress_id):
 @api
 def api_shop():
     if request.method == "POST":
+        if not owner_unlocked():
+            return jsonify(error="owner_locked", owner=owner_status()), 403
         return jsonify(stock.save_shop_details(_json()))
     return jsonify(stock.shop_details())
 
 
 # ── owner's dashboard ──────────────────────────────────────────────────
 @stock_bp.route("/stock/api/reports/month")
-@api
+@owner_api
 def api_report_month():
     return jsonify(reports.month_report(request.args.get("month")))
 
 
 @stock_bp.route("/stock/api/reports/costs", methods=["POST"])
-@api
+@owner_api
 def api_report_costs():
     return jsonify(reports.save_month_costs(_json()))
 
 
 @stock_bp.route("/stock/api/reports/pieces")
-@api
+@owner_api
 def api_report_pieces():
     args = request.args
     return jsonify(reports.pieces_list(args.get("q", ""), args.get("status", ""), args.get("place", "")))
 
 
 @stock_bp.route("/stock/api/reports/suppliers")
-@api
+@owner_api
 def api_report_suppliers():
     return jsonify(suppliers=reports.supplier_table())
 
 
 @stock_bp.route("/stock/api/reports/exhibitions")
-@api
+@owner_api
 def api_report_exhibitions():
     return jsonify(exhibitions=stock.list_exhibitions())
 
 
 @stock_bp.route("/stock/api/reports/customers")
-@api
+@owner_api
 def api_report_customers():
     return jsonify(reports.customers())

@@ -5,16 +5,19 @@ opens like a website, can be added to the home screen, and keeps working with
 no signal: sales and scans are saved on the phone and sent when it is back
 online.
 
-| Screen | What it does |
-|---|---|
-| Home | Sold today, stock at cost, what needs attention, today's sales |
-| Add stock | Photo of a supplier bill → Gemini reads the lines → check, set the tag name, price and sizes → save. Each piece gets a code like `D-1020-3` |
-| Print tags | Preview the 50 × 25 mm tag and send tags to the shop laptop |
-| Sell | Scan tags (Bluetooth scanner, camera or typing), change a price, take the WhatsApp number and payment, complete the sale. The customer gets a GST bill link on WhatsApp |
-| Exhibition | Create a show with its stall fee, scan pieces out and back, see sales, cost and what is left after the fee. Closing a show marks unreturned pieces missing |
-| Count stock | Scan one rack. Pieces not found are marked missing; pieces found here but listed elsewhere move here |
-| Website photos | Designs in stock without a photo. A design goes on the website once it has a photo and a printed tag |
-| Shop settings | Shop name, address, GSTIN and phone for the bill; racks and rooms |
+The app has three views, switched at the top of every screen:
+
+| View | Who | What it does |
+|---|---|---|
+| **Record** (teal) | Workers | 1. Photo of a supplier bill → Gemini reads the lines. 2. Check each line: the tag name, price and sizes (a suggested price is shown; costs and margins are not). 3. Print the 50 × 25 mm tags on a Bluetooth label printer, or send them to the shop laptop. Each piece gets a code like `D-1020-3`. Website photos are also here |
+| **Sale** (maroon) | Workers | Scan tags (Bluetooth scanner, camera or typing), change a price, take the WhatsApp number and payment, complete the sale. The customer gets a GST bill link on WhatsApp |
+| **Master** (ink) | Owner only | Today's sales, stock at cost and margin; inventory search; exhibitions (stall fee, pieces out and back, what is left after the fee; closing a show marks unreturned pieces missing); count stock (pieces not found on a rack are marked missing, pieces found there move there); profit and GST on the laptop dashboard; shop settings (name, address, GSTIN, racks and rooms) |
+
+Master asks for the **owner password** and locks again after 10 minutes
+without use, or as soon as the phone goes back to Record or Sale. Workers never
+get costs, margins or stall fees on their phone; the server leaves them out.
+Counts and moves queued while Master was unlocked still save later (for example
+at a venue with no signal), for up to 7 days.
 
 The website follows the pieces: a design shows **Sold** when its last piece is
 sold, and its sizes are the sizes still in stock.
@@ -27,6 +30,7 @@ in this project):
 | Variable | Value |
 |---|---|
 | `STOCK_PASSWORD` | The shop password for the phone and the laptop. Changing it signs every device out. |
+| `STOCK_OWNER_PASSWORD` | The owner's second password for Master and the dashboard. It must differ from `STOCK_PASSWORD`. Until it is set, Master stays shut; Record and Sale still work. |
 | `GEMINI_API_KEY` | Already used for AI photos; also reads supplier bills. Without it, bills are typed in. |
 | `GEMINI_BILL_MODEL` | Optional. Defaults to `gemini-2.5-flash`. |
 
@@ -40,9 +44,29 @@ Deploying runs `flask db upgrade`, which adds the stock tables
    Home screen on Android).
 3. Pair the Bluetooth barcode scanner in keyboard (HID) mode. Scans work on
    every screen without tapping a box first.
-4. Shop settings: fill in the address and GSTIN so they appear on bills.
+4. Shop settings (in Master): fill in the address and GSTIN so they appear on
+   bills.
+
+## Printing tags from the phone (Bluetooth)
+
+Record's last step prints straight to a Bluetooth Low Energy label printer that
+understands TSPL (most cheap 2-inch thermal label printers do), loaded with
+50 × 25 mm labels.
+
+- **Android:** use Chrome. Tap **Connect** on the tags screen and pick the
+  printer; the phone remembers it.
+- **iPhone:** Safari and Chrome on iPhone have no Web Bluetooth. Open the app
+  in the free **Bluefy** browser instead, or use **Send to the shop laptop**.
+- Use **Print a test tag** first. If the tag comes out black, tick **Flip the
+  colours**; if it prints upside down, tick **Turn tags around**; if it is faint,
+  raise **Darkness**. A 300 dpi printer needs **Printer resolution** changed.
+- After printing, the phone asks whether every tag came out right. Only a
+  **Yes** marks the tags printed, which is what puts a design on the website
+  (once it also has a photo).
 
 ## On the shop laptop
+
+The laptop print station is the fallback when there is no Bluetooth printer.
 
 1. Install the label printer's driver and set the paper to 50 × 25 mm.
 2. Open `www.rangoli-boutique.com/stock/print`, sign in, and leave it open.
@@ -52,8 +76,10 @@ Deploying runs `flask db upgrade`, which adds the stock tables
 
 ## The owner's dashboard
 
-`www.rangoli-boutique.com/stock/dashboard`, signed in with the same shop
-password, is for the laptop (it also works on a phone).
+`www.rangoli-boutique.com/stock/dashboard` is part of Master: after the shop
+password it asks for the owner password, and it locks again after 10 minutes
+without use or with the **Lock** button. It is made for the laptop and also
+works on a phone.
 
 | Tab | What it shows |
 |---|---|
@@ -85,7 +111,11 @@ password, is for the laptop (it also works on a phone).
 - `stock_ops`: each change from the phone, applied once. A resend after a lost
   reply returns the first result instead of making a second sale.
 - The API is under `/stock/api/` and needs the signed-in shop session plus an
-  `X-Stock-App: 1` header on writes. The bill page `/bill/<token>` is public
-  with an unguessable token.
+  `X-Stock-App: 1` header on writes. Master's routes (`/stock/api/master`,
+  exhibitions, locations, shop settings, reports) also need the owner unlock
+  and answer `403 owner_locked` without it. The bill page `/bill/<token>` is
+  public with an unguessable token.
+- `app/static/stock/bt-print.js` draws each tag on a canvas and sends it to
+  the printer as a TSPL bitmap over Web Bluetooth.
 
 Tests: `.venv/bin/python -m pytest tests/test_stock.py tests/test_stock_reports.py`.
