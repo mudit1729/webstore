@@ -1,7 +1,7 @@
 /* Rangoli Stock — the shop's phone app.
  *
  * Three views:
- *   Record (workers)  a supplier bill becomes pieces, and their tags print on
+ *   Stock in (workers)  a supplier bill becomes pieces, and their tags print on
  *                     a Bluetooth label printer (bt-print.js).
  *   Sale (workers)    scan the tags, take payment, send the bill on WhatsApp.
  *   Master (owner)    inventory, exhibitions, stock counts and the figures,
@@ -97,8 +97,9 @@
     pieces: store.get('pieces', {}),        // code → piece (c, d, t, s, p, st, l, tag); no cost
     locations: store.get('locations', []),
     exhibitions: store.get('exhibitions', []),
+    suppliers: store.get('suppliers', []),  // the shop's supplier names, latest bill first
     since: store.get('since', null),
-    home: store.get('home', null),          // today's sales and Record jobs
+    home: store.get('home', null),          // today's sales and Stock in jobs
     outbox: store.get('outbox', []),        // changes waiting to be sent
     notes: store.get('notes', []),          // problems reported back by the server
     sales: store.get('sales', {}),          // op ref → saved sale (bill number, link)
@@ -315,9 +316,10 @@
     data.pieces.forEach((p) => { S.pieces[p.c] = p; });
     S.locations = data.locations;
     S.exhibitions = data.exhibitions;
+    if (Array.isArray(data.suppliers)) S.suppliers = data.suppliers;
     S.since = data.now;
     S.outbox.forEach(applyLocal);
-    save('pieces', 'locations', 'exhibitions', 'since');
+    save('pieces', 'locations', 'exhibitions', 'suppliers', 'since');
   }
 
   let syncing = null;
@@ -414,7 +416,7 @@
   // ── shared pieces of a screen ─────────────────────────────────────────
   function switcher(view) {
     const tab = (id, label, icon) => `<button type="button" class="vtab vtab-${id}" data-act="view" data-to="${id}"${view === id ? ' aria-current="page"' : ''}>${icon || ''}${label}</button>`;
-    return `<nav class="views" aria-label="Views">${tab('record', 'Record')}${tab('sale', 'Sale')}${tab('master', 'Master', ownerOpen() ? ICON.unlock : ICON.lock)}</nav>`;
+    return `<nav class="views" aria-label="Views">${tab('record', 'Stock in')}${tab('sale', 'Sale')}${tab('master', 'Master', ownerOpen() ? ICON.unlock : ICON.lock)}</nav>`;
   }
 
   // sub is HTML: callers escape what goes in it.
@@ -475,12 +477,12 @@
     };
   }
 
-  // ── Record: step 1, the bill photo ────────────────────────────────────
+  // ── Stock in: step 1, the bill photo ────────────────────────────────────
   const SCREENS = {};
 
   SCREENS.record = () => {
     if (S.ui.reading) {
-      return `<section class="screen">${switcher('record')}${topBar('Record', { sub: 'Step 1 of 3 · Reading the bill' })}${steps(1)}
+      return `<section class="screen">${switcher('record')}${topBar('Stock in', { sub: 'Step 1 of 3 · Reading the bill' })}${steps(1)}
         <div class="card stack"><h2 class="mid">Reading the bill…</h2>
         <p class="muted">This takes about ten seconds. Keep the app open.</p><div class="progress busy"><span></span></div></div></section>`;
     }
@@ -498,7 +500,7 @@
     jobs.push(listRow({ act: 'go', to: 'tags', title: 'Reprint a tag', detail: 'Scan or type the code of a piece' }));
     return `<section class="screen">
       ${switcher('record')}
-      ${topBar('Record', { sub: 'Step 1 of 3 · Photo of the bill' })}
+      ${topBar('Stock in', { sub: 'Step 1 of 3 · Photo of the bill' })}
       ${steps(1)}
       ${notesFor('record')}
       <section class="card stack hero-card">
@@ -528,7 +530,7 @@
       const read = await api('/stock/api/bills/read', { method: 'POST', form });
       const place = shelfPlaces()[0];
       S.bill = {
-        bill_id: read.bill_id, error: read.error, supplier: read.supplier, supplier_gstin: read.supplier_gstin,
+        bill_id: read.bill_id, error: read.error, supplier: read.supplier, read_supplier: read.supplier || '', supplier_gstin: read.supplier_gstin,
         bill_no: read.bill_no, bill_date: read.bill_date, total_inr: read.total_inr || '',
         location_id: place ? place.id : null,
         lines: (read.lines || []).map((l) => ({ ...l, sizes: defaultSizes(l.quantity) })),
@@ -545,7 +547,7 @@
     }
   }
 
-  // ── Record: step 2, check the lines ───────────────────────────────────
+  // ── Stock in: step 2, check the lines ───────────────────────────────────
   const SIZE_CHOICES = ['XS', 'S', 'M', 'L', 'XL', 'XXL', '3XL', 'Free size'];
 
   function blankLine() {
@@ -587,36 +589,52 @@
   const billPieces = (bill) => bill.lines.reduce((s, l) => s + (parseInt(l.quantity, 10) || 0), 0);
   const billSummary = (bill) => `Makes ${count(billPieces(bill), 'piece')}, each with its own tag code.`;
 
+  // Which supplier the bill is from: the shop's own list, latest bill first,
+  // with the name read from the photo picked already. Stock in doesn't ask
+  // where the pieces go; they start on the first rack and a count moves them.
+  const sameName = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+  function supplierPicks(bill) {
+    const typed = String(bill.supplier || '').trim();
+    const known = S.suppliers.slice(0, 6);
+    const names = typed && !known.some((n) => sameName(n, typed)) ? [typed, ...known.slice(0, 5)] : known;
+    if (!names.length) return '';
+    const other = !!S.ui.otherSupplier;
+    const read = String(bill.read_supplier || '').trim();
+    let note = '';
+    if (read && sameName(typed, read)) note = 'Read from the bill';
+    else if (read && typed) note = `Changed from ${read}, the name read from the bill`;
+    else if (typed && !S.suppliers.some((n) => sameName(n, typed))) note = 'A new supplier. It is added when the bill is saved.';
+    return `<section class="stack tight" aria-labelledby="from-supplier">
+        <span class="field-label" id="from-supplier">Which supplier is this from?</span>
+        <div class="picks" role="group" aria-labelledby="from-supplier">
+          ${names.map((n) => `<button class="pick" data-act="billSupplier" data-name="${esc(n)}" aria-pressed="${!other && sameName(n, typed)}">${esc(n)}</button>`).join('')}
+          <button class="pick" data-act="billSupplierOther" aria-pressed="${other}">Someone else</button>
+        </div>
+        ${note && !other ? `<span class="small muted">${esc(note)}</span>` : ''}
+      </section>`;
+  }
+
   function recordLines() {
     const bill = S.bill;
-    const places = shelfPlaces();
-    const place = loc(bill.location_id);
-    const shows = openShows();
-    if (bill.exhibition_location_id && !shows.some((e) => e.location_id === bill.exhibition_location_id)) bill.exhibition_location_id = null;
-    const show = bill.exhibition_location_id ? showByLocation(bill.exhibition_location_id) : null;
     const compact = bill.bill_id && !S.ui.editBill && bill.supplier && bill.bill_no;
     const total = parseFloat(bill.total_inr);
     const billCard = compact
       ? `<section class="card bill-card" aria-label="Supplier bill">
           <span class="bill-thumb" aria-hidden="true"><span></span><span></span><span></span><span></span></span>
           <span class="what"><strong>${esc(bill.supplier)}</strong>
-            <span class="small muted">Bill ${esc(bill.bill_no)}${bill.bill_date ? ' · ' + esc(fmtBillDate(bill.bill_date)) : ''}${total ? ' · ₹' + Math.round(total).toLocaleString('en-IN') : ''}</span>
-            <span class="small muted">${show ? `Pieces go to ${esc(show.name)}` : `Pieces go on ${esc(place ? place.name : 'the first rack')}`}</span></span>
+            <span class="small muted">Bill ${esc(bill.bill_no)}${bill.bill_date ? ' · ' + esc(fmtBillDate(bill.bill_date)) : ''}${total ? ' · ₹' + Math.round(total).toLocaleString('en-IN') : ''}</span></span>
           <span class="bill-side"><span class="pill">Read from photo</span><button class="link-btn" data-act="editBill">Edit</button></span>
         </section>`
       : `<section class="card stack" aria-label="Supplier bill">
           <div class="spread"><h2 class="section-title">The bill</h2>${bill.bill_id ? '<button class="link-btn" data-act="editBill">Done</button>' : ''}</div>
           ${bill.error ? `<p class="small error">${esc(bill.error)}</p>` : ''}
-          <label class="field"><span>Supplier</span><input type="text" value="${esc(bill.supplier)}" data-bind="bill.supplier" placeholder="e.g. Manya Fashions"></label>
+          ${S.ui.otherSupplier || !S.suppliers.length ? `<label class="field"><span>Supplier</span><input id="bill-supplier" type="text" value="${esc(bill.supplier)}" data-bind="bill.supplier" list="supplier-names" autocomplete="off" placeholder="Supplier's name"></label>
+          <datalist id="supplier-names">${S.suppliers.map((n) => `<option value="${esc(n)}"></option>`).join('')}</datalist>` : ''}
           <div class="grid-2">
             <label class="field"><span>Bill number</span><input type="text" value="${esc(bill.bill_no)}" data-bind="bill.bill_no"></label>
             <label class="field"><span>Date</span><input type="date" value="${esc(bill.bill_date)}" data-bind="bill.bill_date"></label>
           </div>
-          <div class="grid-2">
-            <label class="field"><span>Bill total (₹)</span><input type="number" inputmode="decimal" value="${esc(bill.total_inr || '')}" data-bind="bill.total_inr"></label>
-            ${show ? '' : `<label class="field"><span>Put the pieces on</span><select data-bind="bill.location_id" data-type="int">
-              ${places.map((l) => `<option value="${l.id}" ${l.id === bill.location_id ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select></label>`}
-          </div>
+          <label class="field"><span>Bill total (₹)</span><input type="number" inputmode="decimal" value="${esc(bill.total_inr || '')}" data-bind="bill.total_inr"></label>
         </section>`;
     const lines = bill.lines.map((line, n) => {
       const f = lineFigures(line);
@@ -646,20 +664,13 @@
         </div></details>
       </article>`;
     }).join('');
-    const goesTo = shows.length ? `<section class="stack tight" aria-labelledby="goes-to">
-        <span class="field-label" id="goes-to">Where is this stock going?</span>
-        <div class="picks" role="group" aria-labelledby="goes-to">
-          <button class="pick" data-act="billShow" data-id="" aria-pressed="${!show}">The shop</button>
-          ${shows.map((e) => `<button class="pick" data-act="billShow" data-id="${e.location_id}" aria-pressed="${!!show && show.location_id === e.location_id}">${esc(e.name)}</button>`).join('')}
-        </div>
-        ${show ? `<span class="small muted">The pieces are listed at ${esc(show.name)} as soon as the bill is saved.</span>` : ''}
-      </section>` : '';
+    const fromSupplier = supplierPicks(bill);
     return `<section class="screen">
       ${switcher('record')}
-      ${topBar('Record', { sub: 'Step 2 of 3 · Check the lines' })}
+      ${topBar('Stock in', { sub: 'Step 2 of 3 · Check the lines' })}
       ${steps(2)}
       ${billCard}
-      ${goesTo}
+      ${fromSupplier}
       ${lines}
       <button class="btn btn-block" data-act="addLine">Add another line</button>
       <div class="sticky-foot">
@@ -670,7 +681,7 @@
     </section>`;
   }
 
-  // ── Record: step 3, print tags ────────────────────────────────────────
+  // ── Stock in: step 3, print tags ────────────────────────────────────────
   function laptopLine() {
     const printer = S.printer;
     if (!printer) return S.online ? 'Checking the shop laptop…' : 'Offline';
@@ -719,7 +730,7 @@
     const tags = S.tags;
     if (tags && tags.stage === 'done') return tagsDone(tags);
     const body = tags && tags.codes.length ? tagList(tags) : tagEmpty();
-    return `<section class="screen">${switcher('record')}${topBar('Record', { sub: 'Step 3 of 3 · Print tags', back: 'record' })}${steps(3)}${notesFor('record')}${body}</section>`;
+    return `<section class="screen">${switcher('record')}${topBar('Stock in', { sub: 'Step 3 of 3 · Print tags', back: 'record' })}${steps(3)}${notesFor('record')}${body}</section>`;
   };
 
   function tagList(tags) {
@@ -772,12 +783,12 @@
   function tagsDone(tags) {
     const n = tags.codes.length;
     const laptop = tags.via === 'laptop';
-    return `<section class="screen">${switcher('record')}${topBar('Record', { sub: 'All three steps done' })}${steps(4)}
+    return `<section class="screen">${switcher('record')}${topBar('Stock in', { sub: 'All three steps done' })}${steps(4)}
       <div class="card stack done-card"><div class="done-mark">${ICON.check}</div>
         <h2 class="mid">${laptop ? `${count(n, 'tag')} sent to the shop laptop` : `${count(n, 'tag')} printed`}</h2>
         <p>Pin each tag on with the tag gun. A design goes on the website once it also has a photo.</p>
         ${laptop ? `<p class="small muted">${laptopLine()}</p>` : ''}</div>
-      <div class="actions"><button class="btn btn-primary btn-block btn-big" data-act="tagsDone">Record the next bill</button>
+      <div class="actions"><button class="btn btn-primary btn-block btn-big" data-act="tagsDone">Add the next bill</button>
         <button class="btn btn-block" data-act="tagsToPhotos">Add website photos</button></div></section>`;
   }
 
@@ -794,7 +805,7 @@
     return `${code} added`;
   }
 
-  // ── Record: website photos ────────────────────────────────────────────
+  // ── Stock in: website photos ────────────────────────────────────────────
   SCREENS.photos = () => {
     const need = ((S.home && S.home.attention) || []).find((a) => a.kind === 'photo');
     const list = need ? need.products : [];
@@ -988,7 +999,7 @@
         <h1 class="screen-title">Master is for the owner</h1>
         <p class="muted">Inventory, exhibitions, stock counts, profit and GST.</p></div>
       ${body}
-      <p class="small muted center">Master locks again after 10 minutes without use, or as soon as this phone goes back to Record or Sale.</p>
+      <p class="small muted center">Master locks again after 10 minutes without use, or as soon as this phone goes back to Stock in or Sale.</p>
     </section>`;
   }
 
@@ -1003,7 +1014,7 @@
       const record = a.kind === 'tags' || a.kind === 'photo';
       attention.push(listRow({
         act: target ? 'go' : null, to: target, href: a.kind === 'old' ? '/stock/dashboard#pieces' : null,
-        title: a.title, detail: a.kind === 'photo' ? `${a.detail} Added in Record.` : a.detail,
+        title: a.title, detail: a.kind === 'photo' ? `${a.detail} Added in Stock in.` : a.detail,
         dot: a.kind === 'missing' ? 'bad' : (record ? 'off' : 'warn'),
       }));
     });
@@ -1481,7 +1492,15 @@
       save('bill'); render();
     },
     editBill: () => { S.ui.editBill = !S.ui.editBill; render(); },
-    billShow: (d) => { S.bill.exhibition_location_id = d.id ? parseInt(d.id, 10) : null; save('bill'); render(); },
+    billSupplier: (d) => { S.ui.otherSupplier = false; S.bill.supplier = d.name; save('bill'); render(); },
+    billSupplierOther: () => {
+      S.ui.otherSupplier = true;
+      S.ui.editBill = true;
+      S.bill.supplier = '';
+      save('bill'); render();
+      const input = document.getElementById('bill-supplier');
+      if (input) input.focus();
+    },
     addLine: () => { S.bill.lines.push(blankLine()); save('bill'); render(); },
     dropLine: (d) => { S.bill.lines.splice(parseInt(d.line, 10), 1); save('bill'); render(); },
     useSuggested: (d) => {
@@ -1504,7 +1523,13 @@
     },
     saveBill: async (d, el) => {
       const bill = S.bill;
-      if (!String(bill.supplier || '').trim()) { S.ui.editBill = true; render(); toast('Add the supplier\'s name.', true); return; }
+      if (!String(bill.supplier || '').trim()) {
+        S.ui.editBill = true;
+        if (!S.suppliers.length) S.ui.otherSupplier = true;
+        render();
+        toast(S.suppliers.length ? 'Pick which supplier this bill is from.' : 'Add the supplier\'s name.', true);
+        return;
+      }
       for (const [n, line] of bill.lines.entries()) {
         const f = lineFigures(line);
         if (!String(line.title || '').trim()) { toast(`Line ${n + 1}: add the name for the tag.`, true); return; }
@@ -1513,17 +1538,20 @@
         if (f.sized && f.sized !== f.quantity) { toast(`Line ${n + 1}: the sizes add up to ${f.sized}, not ${f.quantity}.`, true); return; }
       }
       if (!S.online) { toast('Saving stock needs a connection.', true); return; }
+      // New stock always starts on the shop's first rack.
+      if (!loc(bill.location_id)) { const place = shelfPlaces()[0]; bill.location_id = place ? place.id : null; }
+      delete bill.exhibition_location_id;
       el.disabled = true;
       el.textContent = 'Saving…';
       try {
         const saved = await api('/stock/api/bills', { method: 'POST', json: bill });
         S.bill = null;
         S.ui.editBill = false;
+        S.ui.otherSupplier = false;
         S.tags = { codes: saved.codes, stage: 'list', preview: saved.codes[0] };
         save('bill', 'tags');
         await syncNow({ home: true });
-        const show = bill.exhibition_location_id ? showByLocation(bill.exhibition_location_id) : null;
-        toast(show ? `${count(saved.codes.length, 'piece')} saved and listed at ${show.name}.` : `${count(saved.codes.length, 'piece')} saved.`);
+        toast(`${count(saved.codes.length, 'piece')} saved.`);
         go('tags');
       } catch (e) {
         toast(e.message, true);
@@ -1796,7 +1824,7 @@
 
   // ── rendering ─────────────────────────────────────────────────────────
   const $app = document.getElementById('app');
-  const THEME = { record: '#2f5f5a', sale: '#7a3b3f', master: '#3a322b' };
+  const THEME = { light: '#f5f6f8', dark: '#16171c' };
   let lastRoute = null;
 
   function render() {
@@ -1805,7 +1833,7 @@
     if (document.body.dataset.view !== view) {
       document.body.dataset.view = view;
       const meta = document.querySelector('meta[name="theme-color"]');
-      if (meta) meta.setAttribute('content', THEME[view]);
+      if (meta) meta.setAttribute('content', matchMedia('(prefers-color-scheme: dark)').matches ? THEME.dark : THEME.light);
     }
     let html;
     if (view === 'master' && !ownerOpen()) {

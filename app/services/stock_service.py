@@ -249,8 +249,25 @@ def piece_dict(piece: Piece) -> dict:
     }
 
 
+def supplier_names(limit: int = 12) -> list[str]:
+    """Supplier names for the Stock in picker: latest saved bill first, then the rest A-Z."""
+    names = {s.id: s.name for s in Supplier.query.all()}
+    # Latest bill per supplier = highest (bill date, id); undated bills rank last.
+    best = {}
+    for row in db.session.query(SupplierBill.supplier_id, SupplierBill.bill_date, SupplierBill.id).filter(
+        SupplierBill.status == "SAVED", SupplierBill.supplier_id.isnot(None)
+    ):
+        key = (row.bill_date or date.min, row.id)
+        if row.supplier_id not in best or key > best[row.supplier_id]:
+            best[row.supplier_id] = key
+    recent = sorted((sid for sid in best if sid in names), key=lambda sid: best[sid], reverse=True)
+    rest = sorted((n for sid, n in names.items() if sid not in best), key=str.lower)
+    return ([names[sid] for sid in recent] + rest)[:limit]
+
+
 def sync_payload(since: str | None) -> dict:
-    """Pieces changed since the phone last asked, plus places and exhibitions."""
+    """Pieces changed since the phone last asked, plus places, exhibitions
+    and supplier names (no costs; workers see this)."""
     now = utcnow()
     query = Piece.query.options(db.joinedload(Piece.product))
     full = True
@@ -270,6 +287,7 @@ def sync_payload(since: str | None) -> dict:
             {k: v for k, v in exhibition_dict(ex).items() if k != "stall_fee_paise"}
             for ex in Exhibition.query.order_by(Exhibition.id.desc()).limit(20)
         ],
+        "suppliers": supplier_names(),
     }
 
 
@@ -408,15 +426,7 @@ def save_bill(data: dict) -> dict:
     db.session.flush()
 
     location = _location(data["location_id"]) if data.get("location_id") else default_location()
-    # Stock bought for a show goes straight there: received into the shop,
-    # then taken out to the exhibition, so the show counts it as taken.
-    show = None
-    if data.get("exhibition_location_id"):
-        show = _location(data["exhibition_location_id"])
-        if show.kind != "EXHIBITION":
-            raise StockError("Pick an exhibition that is open, or the shop.")
-    if location.kind == "EXHIBITION":  # asked to put the pieces on a show itself
-        show = show or location
+    if location.kind == "EXHIBITION":  # new stock always starts in the shop
         location = default_location()
     received_at = utcnow()
     made = []
@@ -470,10 +480,6 @@ def save_bill(data: dict) -> dict:
             db.session.flush()
             _move(piece, location.id, "RECEIVED", None, received_at)
             piece.location_id = location.id
-            if show is not None:
-                db.session.flush()
-                _move(piece, show.id, "EXHIBITION_OUT", None, received_at)
-                piece.location_id = show.id
             codes.append(piece.code)
         _audit("CREATE_DRAFT", product, bill=bill.id, supplier=supplier.name, pieces=quantity)
         db.session.flush()
@@ -484,7 +490,6 @@ def save_bill(data: dict) -> dict:
     return {
         "bill_id": bill.id,
         "supplier": supplier.name,
-        "placed_at": show.name if show is not None else location.name,
         "products": made,
         "codes": [code for item in made for code in item["codes"]],
     }
@@ -955,11 +960,11 @@ def printer_status() -> dict:
 
 
 # ── home screen ────────────────────────────────────────────────────────
-WORKER_ATTENTION = {"tags", "photo"}  # Record jobs; the rest is for Master
+WORKER_ATTENTION = {"tags", "photo"}  # Stock in jobs; the rest is for Master
 
 
 def home_stats(owner: bool = True) -> dict:
-    """Today's figures. Workers (owner=False) get sales and their Record
+    """Today's figures. Workers (owner=False) get sales and their Stock in
     jobs; cost, margin and the stock checks are only for the owner."""
     now = utcnow()
     today = now.astimezone(IST).date()
@@ -1013,7 +1018,7 @@ def home_stats(owner: bool = True) -> dict:
         attention.append({
             "kind": "tags",
             "title": f"{untagged} piece{'s' if untagged != 1 else ''} without a printed tag",
-            "detail": "Print them in Record.",
+            "detail": "Print them in Stock in.",
         })
     no_photo = (
         Product.query.filter(Product.status == "DRAFT", Product.pieces.any(Piece.status == "IN_STOCK"))

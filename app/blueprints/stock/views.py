@@ -2,7 +2,7 @@
 dashboard and bills.
 
 Pages and a small JSON API under /stock. The shop password (STOCK_PASSWORD)
-opens the workers' Record and Sale views. Master (inventory, exhibitions,
+opens the workers' Stock in and Sale views. Master (inventory, exhibitions,
 counts, profit and GST) also needs the owner's password
 (STOCK_OWNER_PASSWORD) and locks again after 10 idle minutes. The customer's
 GST bill is public at /bill/<token>.
@@ -385,8 +385,8 @@ def manifest():
         "start_url": "/stock",
         "scope": "/stock",
         "display": "standalone",
-        "background_color": "#faf6f1",
-        "theme_color": "#7a3b3f",
+        "background_color": "#f5f6f8",
+        "theme_color": "#f5f6f8",
         "icons": [
             {"src": "/static/stock/icon-192.png", "sizes": "192x192", "type": "image/png"},
             {"src": "/static/stock/icon-512.png", "sizes": "512x512", "type": "image/png"},

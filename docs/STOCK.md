@@ -9,12 +9,17 @@ The app has three views, switched at the top of every screen:
 
 | View | Who | What it does |
 |---|---|---|
-| **Record** (teal) | Workers | 1. Photo of a supplier bill → Gemini reads the lines. 2. Check each line: the tag name, price and sizes (a suggested price is shown; costs and margins are not). While an exhibition is open, pick whether the stock goes to the shop or straight to that show; show stock counts as taken out to it. 3. Print the 50 × 25 mm tags on a Bluetooth label printer, or send them to the shop laptop. Each piece gets a code like `D-1020-3`. Website photos are also here |
-| **Sale** (maroon) | Workers | Scan tags (Bluetooth scanner, camera or typing), change a price, take the WhatsApp number and payment, complete the sale. The customer gets a GST bill link on WhatsApp |
-| **Master** (ink) | Owner only | Today's sales, stock at cost and margin; inventory search; exhibitions (stall fee, pieces out and back, what is left after the fee; closing a show marks unreturned pieces missing); count stock (pieces not found on a rack are marked missing, pieces found there move there); profit and GST on the laptop dashboard; shop settings (name, address, GSTIN, racks and rooms) |
+| **Stock in** (mehendi green) | Workers | 1. Photo of a supplier bill → Gemini reads the lines. 2. Check each line: the tag name, price and sizes (a suggested price is shown; costs and margins are not). Pick the supplier from the shop's list (the name read from the bill is picked already, and "Someone else" adds a new one). Stock in doesn't ask where the pieces go: they start on the shop's first rack, and a stock count moves them. 3. Print the 50 × 25 mm tags on a Bluetooth label printer, or send them to the shop laptop. Each piece gets a code like `D-1020-3`. Website photos are also here |
+| **Sale** (kumkum red) | Workers | Scan tags (Bluetooth scanner, camera or typing), change a price, take the WhatsApp number and payment, complete the sale. The customer gets a GST bill link on WhatsApp |
+| **Master** (neel blue) | Owner only | Today's sales, stock at cost and margin; inventory search; exhibitions (stall fee, pieces out and back, what is left after the fee; closing a show marks unreturned pieces missing); count stock (pieces not found on a rack are marked missing, pieces found there move there); profit and GST on the laptop dashboard; shop settings (name, address, GSTIN, racks and rooms) |
+
+The look is called Organza: white frosted glass over sheer layers in the view's
+colour, so anyone can tell from across the counter which view a phone is in.
+Phones set to dark mode get a night version. The type is Anek Latin; piece codes
+are set narrow and totals wide.
 
 Master asks for the **owner password** and locks again after 10 minutes
-without use, or as soon as the phone goes back to Record or Sale. Workers never
+without use, or as soon as the phone goes back to Stock in or Sale. Workers never
 get costs, margins or stall fees on their phone; the server leaves them out.
 Counts and moves queued while Master was unlocked still save later (for example
 at a venue with no signal), for up to 7 days.
@@ -30,7 +35,7 @@ in this project):
 | Variable | Value |
 |---|---|
 | `STOCK_PASSWORD` | The shop password for the phone and the laptop. Changing it signs every device out. |
-| `STOCK_OWNER_PASSWORD` | The owner's second password for Master and the dashboard. It must differ from `STOCK_PASSWORD`. Until it is set, Master stays shut; Record and Sale still work. |
+| `STOCK_OWNER_PASSWORD` | The owner's second password for Master and the dashboard. It must differ from `STOCK_PASSWORD`. Until it is set, Master stays shut; Stock in and Sale still work. |
 | `GEMINI_API_KEY` | Already used for AI photos; also reads supplier bills. Without it, bills are typed in. |
 | `GEMINI_BILL_MODEL` | Optional. Defaults to `gemini-4-hydrogen` (Gemini 4 Hydrogen). If Google refuses that model, bills are read with `gemini-2.5-flash` instead. |
 
@@ -49,8 +54,8 @@ Deploying runs `flask db upgrade`, which adds the stock tables
 
 ## Printing tags from the phone (Bluetooth)
 
-Record's last step prints straight to a Bluetooth Low Energy label printer that
-understands TSPL (most cheap 2-inch thermal label printers do), loaded with
+Stock in's last step prints straight to a Bluetooth Low Energy label printer
+that understands TSPL (most cheap 2-inch thermal label printers do), loaded with
 50 × 25 mm labels.
 
 - **Android:** use Chrome. Tap **Connect** on the tags screen and pick the

@@ -61,24 +61,32 @@ def make_bill(lines=None, **extra):
     return stock.save_bill(data)
 
 
-def test_new_stock_can_go_straight_to_an_exhibition(ctx):
+def test_new_stock_always_goes_to_the_shop(ctx):
     from app.models.stock import Exhibition
 
     show = stock.create_exhibition({"name": "Akriti Elite", "start": "2026-12-20"})
-    saved = make_bill(exhibition_location_id=show["location_id"])
-    assert saved["placed_at"] == "Akriti Elite · Dec 2026"
+    rack = stock.default_location()
+    saved = make_bill(exhibition_location_id=show["location_id"], location_id=rack.id)
+    assert "placed_at" not in saved
     pieces = Piece.query.filter(Piece.code.in_(saved["codes"])).all()
-    assert {p.location_id for p in pieces} == {show["location_id"]}
+    assert {p.status for p in pieces} == {"IN_STOCK"}
+    assert {p.location_id for p in pieces} == {rack.id}
+    assert show["location_id"] != rack.id
     summary = stock.exhibition_summary(db.session.get(Exhibition, show["id"]))
-    assert summary["taken"] == 4 and summary["still_out"] == 4
+    assert summary["taken"] == 0
 
-    # Without a show the pieces stay in the shop.
-    shop = make_bill()
-    assert Piece.query.filter_by(code=shop["codes"][0]).one().location_id != show["location_id"]
+    # Even a show's own location sent as the rack puts the pieces in the shop.
+    other = make_bill(location_id=show["location_id"], bill_no="SHOW-RACK-1")
+    placed = {p.location_id for p in Piece.query.filter(Piece.code.in_(other["codes"]))}
+    assert placed == {stock.default_location().id}
 
-    stock.close_exhibition(db.session.get(Exhibition, show["id"]))
-    with pytest.raises(stock.StockError, match="closed"):
-        make_bill(exhibition_location_id=show["location_id"])
+
+def test_sync_lists_suppliers_latest_bill_first(ctx):
+    make_bill(supplier="Brinda Fashions", bill_date="2026-08-04")
+    make_bill(supplier="Manya Fashions", bill_date="2026-08-05")
+    names = stock.sync_payload(None)["suppliers"]
+    assert names[:2] == ["Manya Fashions", "Brinda Fashions"]
+    assert all(isinstance(n, str) for n in names) and len(names) <= 12
 
 
 def op(kind, **fields):
