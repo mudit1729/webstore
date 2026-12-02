@@ -895,8 +895,9 @@
         <div class="list">${places.map((l) => `<div class="item"><span class="what">${esc(l.name)}</span><span class="small muted">${l.kind === 'STORE' ? 'Store room' : 'Shop'}</span></div>`).join('')}</div>
         <form class="row" data-form="place"><input type="text" name="name" placeholder="e.g. Rack 4 · Sarees" class="grow" style="flex:1 1 12rem">
           <button class="btn" type="submit">Add</button></form></section>
-      <section class="card soft stack"><h2 class="section-title">Printing tags</h2>
-        <p class="small">On the shop laptop, open <strong>www.rangoli-boutique.com/stock/print</strong> and leave it open. Tags sent from this phone print there.</p></section>
+      <section class="card soft stack"><h2 class="section-title">On the shop laptop</h2>
+        <p class="small">Open <strong>www.rangoli-boutique.com/stock/print</strong> and leave it open. Tags sent from this phone print there.</p>
+        <p class="small"><strong>www.rangoli-boutique.com/stock/dashboard</strong> shows each month's profit and GST, suppliers, exhibitions and customers.</p></section>
       <section class="stack"><h2 class="section-title">This phone</h2>
         <p class="small muted">Stock list updated ${S.since ? esc(fmtDay(S.since, { day: 'numeric', month: 'short' }) + ' ' + fmtTime(S.since)) : 'never'} · ${count(Object.keys(S.pieces).length, 'piece')} known · ${count(S.outbox.length, 'change')} waiting</p>
         <button class="btn" data-act="fullSync">Update the stock list now</button>

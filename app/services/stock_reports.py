@@ -1,0 +1,581 @@
+"""Reports for the owner's dashboard on the shop laptop.
+
+A month's profit and GST, where the sales came from, which suppliers sell,
+slow stock, customers, and CSV files for the accountant. Months are calendar
+months in India time; money is in paise throughout.
+"""
+from __future__ import annotations
+
+import csv
+import io
+import json
+import re
+from collections import defaultdict
+from datetime import date, datetime, timedelta, timezone
+
+from sqlalchemy import func, or_
+
+from app.extensions import db
+from app.models.product import Product
+from app.models.settings import Settings
+from app.models.stock import (
+    Exhibition,
+    Piece,
+    Sale,
+    SaleItem,
+    StockLocation,
+    StockMove,
+    Supplier,
+    SupplierBill,
+)
+from app.services.stock_service import (
+    IST,
+    PAYMENTS,
+    UNSOLD_DAYS,
+    StockError,
+    aware,
+    ist_day,
+    iso,
+    rupees_to_paise,
+    utcnow,
+)
+
+MONTH_RE = re.compile(r"^(\d{4})-(\d{2})$")
+COST_FIELDS = {"staff": "Staff and tailoring", "rent": "Rent, electricity, other"}
+PIECE_LIMIT = 300
+CUSTOMER_LIMIT = 300
+
+
+# ── months ─────────────────────────────────────────────────────────────
+def parse_month(value) -> tuple[int, int]:
+    if not value:
+        today = utcnow().astimezone(IST).date()
+        return today.year, today.month
+    match = MONTH_RE.match(str(value).strip())
+    if not match:
+        raise StockError("Choose a month like 2026-10.")
+    year, month = int(match[1]), int(match[2])
+    if not (2000 <= year <= 2100 and 1 <= month <= 12):
+        raise StockError("Choose a month like 2026-10.")
+    return year, month
+
+
+def month_key(year: int, month: int) -> str:
+    return f"{year:04d}-{month:02d}"
+
+
+def month_bounds(year: int, month: int) -> tuple[datetime, datetime, date, date]:
+    """(start, end) in UTC for the month in India time, and its first and last day."""
+    first = date(year, month, 1)
+    following = date(year + (month == 12), month % 12 + 1, 1)
+    start = datetime(first.year, first.month, 1, tzinfo=IST).astimezone(timezone.utc)
+    end = datetime(following.year, following.month, 1, tzinfo=IST).astimezone(timezone.utc)
+    return start, end, first, following - timedelta(days=1)
+
+
+def available_months() -> list[dict]:
+    """Every month from the first sale or piece to this one, newest first."""
+    today = utcnow().astimezone(IST).date()
+    firsts = [
+        db.session.query(func.min(Sale.sold_at)).scalar(),
+        db.session.query(func.min(Piece.received_at)).scalar(),
+    ]
+    firsts = [ist_day(dt) for dt in firsts if dt is not None]
+    year, month = (min(firsts).year, min(firsts).month) if firsts else (today.year, today.month)
+    months = []
+    while (year, month) <= (today.year, today.month) and len(months) < 120:
+        months.append({"key": month_key(year, month), "label": date(year, month, 1).strftime("%B %Y")})
+        year, month = (year + 1, 1) if month == 12 else (year, month + 1)
+    return list(reversed(months))
+
+
+# ── the month's other costs, typed in on the dashboard ─────────────────
+def _costs_key(year: int, month: int) -> str:
+    return f"stock_costs:{month_key(year, month)}"
+
+
+def month_costs(year: int, month: int) -> dict:
+    try:
+        saved = json.loads(Settings.get(_costs_key(year, month), "{}"))
+    except (TypeError, ValueError):
+        saved = {}
+    return {field: saved.get(field) if isinstance(saved.get(field), int) else None for field in COST_FIELDS}
+
+
+def save_month_costs(data: dict) -> dict:
+    year, month = parse_month(data.get("month"))
+    costs = month_costs(year, month)
+    for field, label in COST_FIELDS.items():
+        key = f"{field}_inr"
+        if key not in data:
+            continue
+        raw = str(data[key] if data[key] is not None else "").strip()
+        costs[field] = rupees_to_paise(raw, label, allow_zero=True) if raw else None
+    Settings.set(_costs_key(year, month), json.dumps(costs))
+    return month_report(month_key(year, month))
+
+
+# ── stock on a given day ───────────────────────────────────────────────
+def _stock_at(moments: list[datetime]) -> list[dict]:
+    """Pieces in stock at each moment, with those older than UNSOLD_DAYS.
+
+    A piece counts from when it was received until it was sold. A piece now
+    marked missing stops counting when it was marked missing.
+    """
+    missing_since = dict(
+        db.session.query(StockMove.piece_id, func.max(StockMove.at))
+        .filter(StockMove.reason == "MISSING")
+        .group_by(StockMove.piece_id)
+        .all()
+    )
+    rows = db.session.query(Piece.id, Piece.cost_paise, Piece.received_at, Piece.sold_at, Piece.status).all()
+    out = [{"pieces": 0, "cost_paise": 0, "old_pieces": 0, "old_cost_paise": 0} for _ in moments]
+    for piece_id, cost, received, sold, status in rows:
+        received, sold = aware(received), aware(sold)
+        gone = aware(missing_since.get(piece_id)) if status == "MISSING" else None
+        for index, moment in enumerate(moments):
+            if received is None or received >= moment:
+                continue
+            if sold is not None and sold < moment:
+                continue
+            if gone is not None and gone < moment:
+                continue
+            totals = out[index]
+            totals["pieces"] += 1
+            totals["cost_paise"] += cost
+            if received < moment - timedelta(days=UNSOLD_DAYS):
+                totals["old_pieces"] += 1
+                totals["old_cost_paise"] += cost
+    return out
+
+
+def _bill_day(bill: SupplierBill) -> date | None:
+    if bill.bill_date:
+        return bill.bill_date
+    return ist_day(bill.saved_at) if bill.saved_at else None
+
+
+def _exhibition_day(ex: Exhibition) -> date | None:
+    if ex.start_date:
+        return ex.start_date
+    return ist_day(ex.created_at) if ex.created_at else None
+
+
+def _bills_in(first: date, last: date) -> list[SupplierBill]:
+    bills = SupplierBill.query.options(db.joinedload(SupplierBill.supplier)).filter_by(status="SAVED").all()
+    return [b for b in bills if (day := _bill_day(b)) and first <= day <= last]
+
+
+def _bill_totals(bill_ids: list[int]) -> dict[int, dict]:
+    """Pieces, cost before GST and the GST paid to the supplier, per bill."""
+    if not bill_ids:
+        return {}
+    rows = (
+        db.session.query(
+            Piece.bill_id,
+            func.count(Piece.id),
+            func.coalesce(func.sum(Piece.cost_paise), 0),
+            func.coalesce(func.sum(Piece.cost_paise * Piece.cost_gst_rate), 0),
+        )
+        .filter(Piece.bill_id.in_(bill_ids))
+        .group_by(Piece.bill_id)
+        .all()
+    )
+    return {
+        bill_id: {"pieces": pieces, "cost_paise": int(cost), "gst_paise": round(int(gst_x100) / 100)}
+        for bill_id, pieces, cost, gst_x100 in rows
+    }
+
+
+# ── the month ──────────────────────────────────────────────────────────
+def month_report(month: str | None = None) -> dict:
+    year, mon = parse_month(month)
+    start, end, first, last = month_bounds(year, mon)
+    now = utcnow()
+    if start > now:
+        raise StockError("That month has not started yet.")
+    is_current = now < end
+    upto = min(end, now)
+    in_month = (Sale.sold_at >= start, Sale.sold_at < end)
+
+    # Sales, split by GST rate
+    by_rate = {}
+    for rate, pieces, price, taxable, gst, cost in (
+        db.session.query(
+            SaleItem.gst_rate,
+            func.count(SaleItem.id),
+            func.coalesce(func.sum(SaleItem.price_paise), 0),
+            func.coalesce(func.sum(SaleItem.taxable_paise), 0),
+            func.coalesce(func.sum(SaleItem.gst_paise), 0),
+            func.coalesce(func.sum(SaleItem.cost_paise), 0),
+        )
+        .join(Sale, Sale.id == SaleItem.sale_id)
+        .filter(*in_month)
+        .group_by(SaleItem.gst_rate)
+        .all()
+    ):
+        by_rate[int(rate)] = {
+            "rate": int(rate), "pieces": pieces, "sales_paise": int(price),
+            "taxable_paise": int(taxable), "gst_paise": int(gst), "cost_paise": int(cost),
+        }
+    rates = [by_rate[rate] for rate in sorted(by_rate)]
+    sales = sum(r["sales_paise"] for r in rates)
+    gst = sum(r["gst_paise"] for r in rates)
+    cost = sum(r["cost_paise"] for r in rates)
+    pieces_sold = sum(r["pieces"] for r in rates)
+    bills = Sale.query.filter(*in_month).count()
+
+    # Exhibitions: a show's stall fee belongs to the month it starts in
+    exhibitions = Exhibition.query.order_by(Exhibition.start_date, Exhibition.id).all()
+    fee_here = {ex.id for ex in exhibitions if (day := _exhibition_day(ex)) and first <= day <= last}
+    stall_fees = sum(ex.stall_fee_paise for ex in exhibitions if ex.id in fee_here)
+
+    where_rows = (
+        db.session.query(
+            Sale.exhibition_id,
+            func.count(SaleItem.id),
+            func.coalesce(func.sum(SaleItem.price_paise), 0),
+            func.coalesce(func.sum(SaleItem.taxable_paise - SaleItem.cost_paise), 0),
+        )
+        .join(SaleItem, SaleItem.sale_id == Sale.id)
+        .filter(*in_month)
+        .group_by(Sale.exhibition_id)
+        .all()
+    )
+    sold_at = {ex_id: (pieces, int(paise), int(margin)) for ex_id, pieces, paise, margin in where_rows}
+    counter = sold_at.get(None, (0, 0, 0))
+    where = [{
+        "name": "Shop counter", "exhibition_id": None, "pieces": counter[0],
+        "sales_paise": counter[1], "margin_paise": counter[2], "fee_paise": None, "fee_month": None,
+    }]
+    for ex in exhibitions:
+        if ex.id not in sold_at and ex.id not in fee_here:
+            continue
+        pieces, paise, margin = sold_at.get(ex.id, (0, 0, 0))
+        day = _exhibition_day(ex)
+        where.append({
+            "name": ex.name,
+            "exhibition_id": ex.id,
+            "start": ex.start_date.isoformat() if ex.start_date else None,
+            "end": ex.end_date.isoformat() if ex.end_date else None,
+            "pieces": pieces,
+            "sales_paise": paise,
+            "margin_paise": margin,
+            "fee_paise": ex.stall_fee_paise if ex.id in fee_here else None,
+            "fee_month": day.strftime("%b %Y") if day and ex.id not in fee_here else None,
+        })
+
+    # GST: on sales, less the GST on this month's supplier bills
+    month_bills = _bills_in(first, last)
+    bill_totals = _bill_totals([b.id for b in month_bills])
+    bought_pieces = sum(t["pieces"] for t in bill_totals.values())
+    bought_cost = sum(t["cost_paise"] for t in bill_totals.values())
+    credit = sum(t["gst_paise"] for t in bill_totals.values())
+    following = last + timedelta(days=1)
+
+    # Profit
+    costs = month_costs(year, mon)
+    margin = sales - gst - cost
+    profit = margin - stall_fees - sum(v or 0 for v in costs.values())
+
+    # Stock at the start of the month and at its end (or now)
+    opening, closing = _stock_at([start, upto])
+
+    return {
+        "month": month_key(year, mon),
+        "label": first.strftime("%B %Y"),
+        "first_day": first.isoformat(),
+        "last_day": last.isoformat(),
+        "is_current": is_current,
+        "as_of": iso(upto),
+        "months": available_months(),
+        "sales_paise": sales,
+        "gst_paise": gst,
+        "cost_paise": cost,
+        "pieces_sold": pieces_sold,
+        "bills": bills,
+        "margin_paise": margin,
+        "stall_fees_paise": stall_fees,
+        "costs": costs,
+        "costs_complete": all(v is not None for v in costs.values()),
+        "profit_paise": profit,
+        "by_rate": rates,
+        "where": where,
+        "gst": {
+            "on_sales_paise": gst,
+            "credit_paise": credit,
+            "net_paise": gst - credit,
+            "bills": len(month_bills),
+            "due": date(following.year, following.month, 20).isoformat(),
+        },
+        "bought": {"bills": len(month_bills), "pieces": bought_pieces, "cost_paise": bought_cost},
+        "stock_start": opening,
+        "stock_end": closing,
+        "oldest": oldest_pieces(),
+        "suppliers": supplier_table()[:6],
+    }
+
+
+def oldest_pieces(limit: int = 6) -> list[dict]:
+    now = utcnow()
+    pieces = (
+        Piece.query.options(
+            db.joinedload(Piece.product), db.joinedload(Piece.bill).joinedload(SupplierBill.supplier)
+        )
+        .filter(Piece.status == "IN_STOCK")
+        .order_by(Piece.received_at, Piece.id)
+        .limit(limit)
+        .all()
+    )
+    return [
+        {
+            "code": p.code,
+            "title": p.product.title,
+            "size": p.size,
+            "supplier": p.bill.supplier.name if p.bill and p.bill.supplier else "",
+            "cost_paise": p.cost_paise,
+            "price_paise": p.price_paise,
+            "days": (now - aware(p.received_at)).days if p.received_at else None,
+        }
+        for p in pieces
+    ]
+
+
+# ── suppliers ──────────────────────────────────────────────────────────
+def supplier_table() -> list[dict]:
+    """Every supplier: what was bought, what sold, and the margin on it."""
+    bought = (
+        db.session.query(
+            Supplier.id,
+            Supplier.name,
+            func.count(func.distinct(SupplierBill.id)),
+            func.count(Piece.id),
+            func.coalesce(func.sum(Piece.cost_paise), 0),
+        )
+        .join(SupplierBill, SupplierBill.supplier_id == Supplier.id)
+        .join(Piece, Piece.bill_id == SupplierBill.id)
+        .group_by(Supplier.id, Supplier.name)
+        .all()
+    )
+    status = defaultdict(lambda: defaultdict(int))
+    for supplier_id, piece_status, pieces in (
+        db.session.query(SupplierBill.supplier_id, Piece.status, func.count(Piece.id))
+        .join(Piece, Piece.bill_id == SupplierBill.id)
+        .group_by(SupplierBill.supplier_id, Piece.status)
+        .all()
+    ):
+        status[supplier_id][piece_status] = pieces
+    sold = {
+        supplier_id: (int(price), int(taxable), int(cost))
+        for supplier_id, price, taxable, cost in (
+            db.session.query(
+                SupplierBill.supplier_id,
+                func.coalesce(func.sum(SaleItem.price_paise), 0),
+                func.coalesce(func.sum(SaleItem.taxable_paise), 0),
+                func.coalesce(func.sum(SaleItem.cost_paise), 0),
+            )
+            .select_from(SaleItem)
+            .join(Piece, Piece.id == SaleItem.piece_id)
+            .join(SupplierBill, SupplierBill.id == Piece.bill_id)
+            .group_by(SupplierBill.supplier_id)
+            .all()
+        )
+    }
+    rows = []
+    for supplier_id, name, bills, pieces, cost in bought:
+        price, taxable, sold_cost = sold.get(supplier_id, (0, 0, 0))
+        counts = status[supplier_id]
+        rows.append({
+            "name": name,
+            "bills": bills,
+            "bought": pieces,
+            "bought_cost_paise": int(cost),
+            "sold": counts.get("SOLD", 0),
+            "in_stock": counts.get("IN_STOCK", 0),
+            "missing": counts.get("MISSING", 0),
+            "sales_paise": price,
+            "margin_paise": taxable - sold_cost,
+            "margin_pct": round((taxable - sold_cost) * 100 / taxable, 1) if taxable else None,
+            "sold_pct": round(counts.get("SOLD", 0) * 100 / pieces) if pieces else 0,
+        })
+    rows.sort(key=lambda r: (-r["bought"], r["name"].lower()))
+    return rows
+
+
+# ── pieces ─────────────────────────────────────────────────────────────
+def pieces_list(q: str = "", status: str = "", place: str = "") -> dict:
+    query = (
+        Piece.query.join(Piece.product)
+        .outerjoin(SupplierBill, SupplierBill.id == Piece.bill_id)
+        .outerjoin(Supplier, Supplier.id == SupplierBill.supplier_id)
+    )
+    status = (status or "").upper()
+    if status in Piece.STATUSES:
+        query = query.filter(Piece.status == status)
+    if place:
+        try:
+            query = query.filter(Piece.location_id == int(place))
+        except ValueError:
+            raise StockError("Choose a place from the list.")
+    words = re.sub(r"\s+", " ", (q or "").strip())[:60]
+    for word in words.split(" ") if words else []:
+        like = f"%{word.replace('%', '').replace('_', '')}%"
+        query = query.filter(or_(Piece.code.ilike(like), Product.title.ilike(like), Supplier.name.ilike(like), Piece.size.ilike(like)))
+    total, cost, price = query.with_entities(
+        func.count(Piece.id), func.coalesce(func.sum(Piece.cost_paise), 0), func.coalesce(func.sum(Piece.price_paise), 0)
+    ).one()
+    pieces = (
+        query.options(
+            db.contains_eager(Piece.product),
+            db.joinedload(Piece.location),
+            db.joinedload(Piece.bill).joinedload(SupplierBill.supplier),
+        )
+        .order_by(Piece.id.desc())
+        .limit(PIECE_LIMIT)
+        .all()
+    )
+    now = utcnow()
+    places = (
+        StockLocation.query.order_by(StockLocation.active.desc(), StockLocation.sort_order, StockLocation.name).all()
+    )
+    return {
+        "total": total,
+        "cost_paise": int(cost),
+        "price_paise": int(price),
+        "limit": PIECE_LIMIT,
+        "places": [{"id": loc.id, "name": loc.name, "kind": loc.kind, "active": loc.active} for loc in places],
+        "pieces": [
+            {
+                "code": p.code,
+                "title": p.product.title,
+                "size": p.size,
+                "supplier": p.bill.supplier.name if p.bill and p.bill.supplier else "",
+                "cost_paise": p.cost_paise,
+                "price_paise": p.price_paise,
+                "status": p.status,
+                "place": p.location.name if p.location and p.status != "SOLD" else "",
+                "received": ist_day(p.received_at).isoformat() if p.received_at else None,
+                "sold": ist_day(p.sold_at).isoformat() if p.sold_at else None,
+                "days": (
+                    ((aware(p.sold_at) if p.sold_at else now) - aware(p.received_at)).days
+                    if p.received_at else None
+                ),
+            }
+            for p in pieces
+        ],
+    }
+
+
+# ── customers ──────────────────────────────────────────────────────────
+def format_phone(digits: str) -> str:
+    if len(digits) == 12 and digits.startswith("91"):
+        return f"+91 {digits[2:7]} {digits[7:]}"
+    return f"+{digits}" if digits else ""
+
+
+def customers() -> dict:
+    pieces = dict(
+        db.session.query(Sale.customer_phone, func.count(SaleItem.id))
+        .join(SaleItem, SaleItem.sale_id == Sale.id)
+        .filter(Sale.customer_phone != "")
+        .group_by(Sale.customer_phone)
+        .all()
+    )
+    rows = (
+        db.session.query(
+            Sale.customer_phone,
+            func.count(Sale.id),
+            func.coalesce(func.sum(Sale.total_paise), 0),
+            func.min(Sale.sold_at),
+            func.max(Sale.sold_at),
+        )
+        .filter(Sale.customer_phone != "")
+        .group_by(Sale.customer_phone)
+        .order_by(func.sum(Sale.total_paise).desc())
+        .limit(CUSTOMER_LIMIT)
+        .all()
+    )
+    known = db.session.query(func.count(func.distinct(Sale.customer_phone))).filter(Sale.customer_phone != "").scalar()
+    walk_in_bills, walk_in_paise = (
+        db.session.query(func.count(Sale.id), func.coalesce(func.sum(Sale.total_paise), 0))
+        .filter(Sale.customer_phone == "")
+        .one()
+    )
+    return {
+        "total": known or 0,
+        "limit": CUSTOMER_LIMIT,
+        "no_number": {"bills": walk_in_bills, "sales_paise": int(walk_in_paise)},
+        "customers": [
+            {
+                "phone": format_phone(phone),
+                "wa": phone,
+                "bills": bills,
+                "pieces": pieces.get(phone, 0),
+                "spent_paise": int(spent),
+                "first": ist_day(first_at).isoformat(),
+                "last": ist_day(last_at).isoformat(),
+            }
+            for phone, bills, spent, first_at, last_at in rows
+        ],
+    }
+
+
+# ── CSV files for the accountant ───────────────────────────────────────
+def _text(value) -> str:
+    """Keep spreadsheet programs from reading a cell as a formula."""
+    value = str(value or "")
+    return "'" + value if value[:1] in ("=", "+", "-", "@", "\t", "\r") else value
+
+
+def _rupees(paise: int) -> str:
+    return f"{paise / 100:.2f}"
+
+
+def sales_csv(month: str) -> str:
+    year, mon = parse_month(month)
+    start, end, _, _ = month_bounds(year, mon)
+    names = {ex.id: ex.name for ex in Exhibition.query.all()}
+    sales = (
+        Sale.query.options(db.selectinload(Sale.items))
+        .filter(Sale.sold_at >= start, Sale.sold_at < end)
+        .order_by(Sale.sold_at, Sale.id)
+        .all()
+    )
+    out = io.StringIO()
+    out.write("﻿")  # so Excel reads the file as UTF-8
+    writer = csv.writer(out)
+    writer.writerow([
+        "Bill no", "Date", "Piece", "Description", "HSN", "Size", "GST rate %",
+        "Value before GST (Rs)", "GST (Rs)", "Price with GST (Rs)", "Paid by", "Where",
+    ])
+    for sale in sales:
+        where = names.get(sale.exhibition_id, "Shop counter")
+        for item in sale.items:
+            writer.writerow([
+                _text(sale.bill_no), ist_day(sale.sold_at).isoformat(), _text(item.code), _text(item.description),
+                _text(item.hsn), _text(item.size), item.gst_rate, _rupees(item.taxable_paise), _rupees(item.gst_paise),
+                _rupees(item.price_paise), PAYMENTS.get(sale.payment, sale.payment), _text(where),
+            ])
+    return out.getvalue()
+
+
+def purchases_csv(month: str) -> str:
+    year, mon = parse_month(month)
+    _, _, first, last = month_bounds(year, mon)
+    bills = sorted(_bills_in(first, last), key=lambda b: (_bill_day(b), b.id))
+    totals = _bill_totals([b.id for b in bills])
+    out = io.StringIO()
+    out.write("﻿")
+    writer = csv.writer(out)
+    writer.writerow([
+        "Supplier", "Supplier GSTIN", "Bill no", "Bill date", "Pieces",
+        "Value before GST (Rs)", "GST (Rs)", "Bill total as typed (Rs)",
+    ])
+    for bill in bills:
+        t = totals.get(bill.id, {"pieces": 0, "cost_paise": 0, "gst_paise": 0})
+        writer.writerow([
+            _text(bill.supplier.name if bill.supplier else ""), _text(bill.supplier.gstin if bill.supplier else ""),
+            _text(bill.bill_no), _bill_day(bill).isoformat(), t["pieces"], _rupees(t["cost_paise"]),
+            _rupees(t["gst_paise"]), _rupees(bill.total_paise),
+        ])
+    return out.getvalue()

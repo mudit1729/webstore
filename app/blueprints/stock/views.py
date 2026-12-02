@@ -1,4 +1,5 @@
-"""Rangoli Stock: the shop's phone app, the laptop print station and bills.
+"""Rangoli Stock: the shop's phone app, the laptop print station, the owner's
+dashboard and bills.
 
 Pages and a small JSON API under /stock, behind one shop password
 (STOCK_PASSWORD). The customer's GST bill is public at /bill/<token>.
@@ -31,13 +32,14 @@ from app.blueprints.stock import stock_bp
 from app.extensions import db
 from app.models.product import Product
 from app.models.stock import Exhibition, PrintJob, Sale, SupplierBill
+from app.services import stock_reports as reports
 from app.services import stock_service as stock
 from app.services.bill_reader import BillReadError, read_bill
 from app.services.image_service import validate_image
 from app.services.labels import format_inr, label_svg
 from app.services.stock_service import StockError
 
-ASSETS = ("app.js", "app.css", "print.js")
+ASSETS = ("app.js", "app.css", "print.js", "dashboard.js")
 MAX_PHOTO_SIDE = 2000
 LOCK_AFTER = 5
 LOCK_SECONDS = 15 * 60
@@ -175,6 +177,28 @@ def app_shell():
 @page_login_required
 def print_station():
     return _no_store(Response(render_template("stock/print.html", version=asset_version())))
+
+
+@stock_bp.route("/stock/dashboard")
+@page_login_required
+def dashboard():
+    return _no_store(Response(render_template("stock/dashboard.html", version=asset_version())))
+
+
+@stock_bp.route("/stock/reports/<kind>-<int:year>-<int:month>.csv")
+@page_login_required
+def report_csv(kind, year, month):
+    makers = {"sales": reports.sales_csv, "purchases": reports.purchases_csv}
+    if kind not in makers:
+        abort(404)
+    try:
+        body = makers[kind](reports.month_key(year, month))
+    except StockError:
+        abort(404)
+    response = Response(body, mimetype="text/csv")
+    response.headers["Content-Disposition"] = f'attachment; filename="rangoli-{kind}-{year:04d}-{month:02d}.csv"'
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @stock_bp.route("/stock/sw.js")
@@ -379,3 +403,41 @@ def api_shop():
     if request.method == "POST":
         return jsonify(stock.save_shop_details(_json()))
     return jsonify(stock.shop_details())
+
+
+# ── owner's dashboard ──────────────────────────────────────────────────
+@stock_bp.route("/stock/api/reports/month")
+@api
+def api_report_month():
+    return jsonify(reports.month_report(request.args.get("month")))
+
+
+@stock_bp.route("/stock/api/reports/costs", methods=["POST"])
+@api
+def api_report_costs():
+    return jsonify(reports.save_month_costs(_json()))
+
+
+@stock_bp.route("/stock/api/reports/pieces")
+@api
+def api_report_pieces():
+    args = request.args
+    return jsonify(reports.pieces_list(args.get("q", ""), args.get("status", ""), args.get("place", "")))
+
+
+@stock_bp.route("/stock/api/reports/suppliers")
+@api
+def api_report_suppliers():
+    return jsonify(suppliers=reports.supplier_table())
+
+
+@stock_bp.route("/stock/api/reports/exhibitions")
+@api
+def api_report_exhibitions():
+    return jsonify(exhibitions=stock.list_exhibitions())
+
+
+@stock_bp.route("/stock/api/reports/customers")
+@api
+def api_report_customers():
+    return jsonify(reports.customers())

@@ -50,6 +50,30 @@ Deploying runs `flask db upgrade`, which adds the stock tables
 4. To print without the print window, start Chrome with `--kiosk-printing`, make
    the label printer the default printer and tick **Print new tags automatically**.
 
+## The owner's dashboard
+
+`www.rangoli-boutique.com/stock/dashboard`, signed in with the same shop
+password, is for the laptop (it also works on a phone).
+
+| Tab | What it shows |
+|---|---|
+| Overview | For the chosen month: profit, sales, stock at cost at the start and end of the month, pieces unsold for 90+ days, how the profit adds up, GST on sales split 5% / 18% less the credit from that month's supplier bills, the oldest unsold pieces, suppliers and where the sales came from |
+| Pieces | Every piece, searchable by code, name, supplier or size, filtered by status and place |
+| Suppliers | Per supplier: bills, pieces bought and sold, what was paid and the margin on what sold |
+| Exhibitions | Per show: pieces taken, sold, still out or missing, sales, stall fee and what is left after the fee |
+| Customers | Customers by WhatsApp number: bills, pieces, spend, first and last bill |
+
+- Staff and rent are not in the app, so each month's **Staff and tailoring**
+  and **Rent, electricity, other** are typed in on the Overview. Until both
+  are added, the profit says "so far".
+- A show's stall fee counts in the month it starts.
+- GST credit counts only supplier bills added in the app, by bill date.
+- **Sales for the accountant (CSV)** lists each piece sold that month with its
+  bill number, HSN, GST rate, value before GST and GST. **Purchase bills (CSV)**
+  lists that month's supplier bills with GSTIN, value and GST.
+- Stock on a past day is worked out from when each piece was received, sold or
+  marked missing.
+
 ## How the pieces fit
 
 - `stock_pieces`: one row per physical piece, with its code, size, cost
@@ -64,4 +88,4 @@ Deploying runs `flask db upgrade`, which adds the stock tables
   `X-Stock-App: 1` header on writes. The bill page `/bill/<token>` is public
   with an unguessable token.
 
-Tests: `.venv/bin/python -m pytest tests/test_stock.py`.
+Tests: `.venv/bin/python -m pytest tests/test_stock.py tests/test_stock_reports.py`.
