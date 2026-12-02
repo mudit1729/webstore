@@ -35,6 +35,9 @@ class Supplier(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     name = db.Column(db.String(120), nullable=False, unique=True)
     gstin = db.Column(db.String(20), nullable=False, default="")
+    # Newest bill from before the app, taken from the shop's purchase sheet.
+    # Orders the Stock in picker until bills saved in the app take over.
+    last_bill_date = db.Column(db.Date, nullable=True)
     created_at = db.Column(db.DateTime(timezone=True), default=_now)
 
 

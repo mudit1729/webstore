@@ -86,7 +86,110 @@ def test_sync_lists_suppliers_latest_bill_first(ctx):
     make_bill(supplier="Manya Fashions", bill_date="2026-08-05")
     names = stock.sync_payload(None)["suppliers"]
     assert names[:2] == ["Manya Fashions", "Brinda Fashions"]
-    assert all(isinstance(n, str) for n in names) and len(names) <= 12
+    assert all(isinstance(n, str) for n in names) and len(names) <= 30
+
+
+def test_picker_counts_bills_from_the_purchase_sheet(ctx):
+    from app.models.stock import Supplier
+
+    db.session.add_all([
+        Supplier(name="K.C. Designer Suits", gstin="19AAHCA8312P1Z6", last_bill_date=date(2027, 1, 31)),
+        Supplier(name="Durgeshwari", gstin="19AAQFD7159M1ZJ", last_bill_date=date(2027, 1, 30)),
+        Supplier(name="Sneha Creation", gstin="19AEOPA6428E1ZI", last_bill_date=date(2026, 8, 21)),
+    ])
+    db.session.commit()
+    names = stock.supplier_names()
+    assert names[:2] == ["K.C. Designer Suits", "Durgeshwari"]  # the sheet's dates count before any bill here
+    assert names.index("Sneha Creation") < names.index("Brinda Fashions")  # sheet 21 Aug beats a bill on 4 Aug
+    make_bill(supplier="Durgeshwari", bill_date="2027-02-01")  # a bill saved here moves it up
+    assert stock.supplier_names()[:2] == ["Durgeshwari", "K.C. Designer Suits"]
+
+
+def test_supplier_key_sets_aside_bill_dressing():
+    key = stock.supplier_key
+    assert key("K.C. DESIGNER SUITS (A Unit of Abhilasha Creation Pvt. Ltd.)") == key("K.C. Designer Suits")
+    assert key("M/S SHREE CREATION") == key("Shree Creations") == "shree creation"
+    assert key("RAJSHREE CREATIONS PVT. LTD.") == key("Rajshree Creations")
+    assert key("Rajshree Creations") != key("Shree Creation")
+    assert key("") == ""
+
+
+def test_bills_land_on_the_shops_supplier(ctx):
+    from app.models.settings import Settings
+    from app.models.stock import Supplier
+
+    db.session.add_all([
+        Supplier(name="Rajshree Creations", gstin="19AADCR4223Q1ZX"),
+        Supplier(name="Shree Creation", gstin=""),
+    ])
+    db.session.commit()
+    before = Supplier.query.count()
+
+    # The printed name is no help, the GSTIN is.
+    by_gstin = make_bill(supplier="R.C.P.L. KOLKATA", supplier_gstin="19AADCR4223Q1ZX", bill_no="RCP/1")
+    # No name match and no GSTIN on file: the name without "M/S" matches, and the GSTIN is filled in.
+    by_name = make_bill(supplier="M/S SHREE CREATION", supplier_gstin="19ABUPL9914D1Z4", bill_no="26/1")
+    assert by_gstin["supplier"] == "Rajshree Creations" and by_name["supplier"] == "Shree Creation"
+    assert Supplier.query.count() == before
+    assert Supplier.query.filter_by(name="Shree Creation").one().gstin == "19ABUPL9914D1Z4"
+
+    # The shop's own GSTIN read off a bill is not the supplier's.
+    Settings.set("shop_gstin", "36AAAAA0000A1Z5")
+    try:
+        new = make_bill(supplier="Kolkata Kurti House", supplier_gstin="36AAAAA0000A1Z5", bill_no="KKH/1")
+        assert new["supplier"] == "Kolkata Kurti House"
+        assert Supplier.query.filter_by(name="Kolkata Kurti House").one().gstin == ""
+    finally:
+        Settings.set("shop_gstin", "")
+
+
+def _migration(name):
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[1] / "migrations" / "versions" / name
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _gstin_ok(gstin):
+    chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    total = 0
+    for i, c in enumerate(gstin[:14]):
+        v = chars.index(c) * (2 if i % 2 else 1)
+        total += v // 36 + v % 36
+    return len(gstin) == 15 and chars[(36 - total % 36) % 36] == gstin[-1]
+
+
+def test_shop_supplier_list_is_clean():
+    migration = _migration("e5f6a7b8c9d0_load_shop_suppliers.py")
+    names = [name for name, _, _ in migration.SUPPLIERS]
+    assert len(names) == 14 and len({stock.supplier_key(n) for n in names}) == 14
+    for name, gstin, last in migration.SUPPLIERS:
+        assert migration._key(name) == stock.supplier_key(name)
+        assert not gstin or _gstin_ok(gstin), name
+        assert date(2026, 4, 1) <= last <= date(2026, 10, 31)
+
+
+def test_bill_photo_uses_the_shops_supplier_name(client, app, monkeypatch):
+    from app.models.stock import Supplier
+
+    with app.app_context():
+        if not Supplier.query.filter_by(name="Amrit Studio").first():
+            db.session.add(Supplier(name="Amrit Studio", gstin="19CFQPS9578J1Z2"))
+            db.session.commit()
+    login(client)
+    monkeypatch.setitem(app.config, "GEMINI_API_KEY", "test-key")
+    _fake_gemini(monkeypatch, {"gemini-4-hydrogen": '{"supplier": "M/S AMRIT STUDIO", "supplier_gstin": "19CFQPS9578J1Z2", "bill_no": "88", "lines": []}'})
+    read = client.post(
+        "/stock/api/bills/read", data={"photo": (io.BytesIO(_jpeg()), "bill.jpg")},
+        headers={"X-Stock-App": "1"}, content_type="multipart/form-data",
+    )
+    assert read.status_code == 200, read.json
+    assert read.json["supplier"] == "Amrit Studio"
+    assert read.json["supplier_printed"] == "M/S AMRIT STUDIO"
 
 
 def op(kind, **fields):

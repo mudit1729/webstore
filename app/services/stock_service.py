@@ -249,20 +249,22 @@ def piece_dict(piece: Piece) -> dict:
     }
 
 
-def supplier_names(limit: int = 12) -> list[str]:
-    """Supplier names for the Stock in picker: latest saved bill first, then the rest A-Z."""
-    names = {s.id: s.name for s in Supplier.query.all()}
+def supplier_names(limit: int = 30) -> list[str]:
+    """Supplier names for the Stock in picker, latest bill first. A bill saved
+    here counts, and so does a supplier's last bill from the purchase sheet
+    (Supplier.last_bill_date). Suppliers with neither come last, A-Z."""
+    suppliers = Supplier.query.all()
     # Latest bill per supplier = highest (bill date, id); undated bills rank last.
-    best = {}
+    best = {s.id: (s.last_bill_date or date.min, 0) for s in suppliers}
     for row in db.session.query(SupplierBill.supplier_id, SupplierBill.bill_date, SupplierBill.id).filter(
         SupplierBill.status == "SAVED", SupplierBill.supplier_id.isnot(None)
     ):
         key = (row.bill_date or date.min, row.id)
-        if row.supplier_id not in best or key > best[row.supplier_id]:
+        if row.supplier_id in best and key > best[row.supplier_id]:
             best[row.supplier_id] = key
-    recent = sorted((sid for sid in best if sid in names), key=lambda sid: best[sid], reverse=True)
-    rest = sorted((n for sid, n in names.items() if sid not in best), key=str.lower)
-    return ([names[sid] for sid in recent] + rest)[:limit]
+    suppliers.sort(key=lambda s: s.name.lower())
+    suppliers.sort(key=lambda s: best[s.id], reverse=True)
+    return [s.name for s in suppliers][:limit]
 
 
 def sync_payload(since: str | None) -> dict:
@@ -358,17 +360,63 @@ def set_product_photo(product: Product, jpeg: bytes) -> Image:
 
 
 # ── supplier bills → products and pieces ───────────────────────────────
+_NAME_FILLER = {"pvt", "ltd", "private", "limited", "llp"}
+
+
+def supplier_key(name: str) -> str:
+    """A supplier's name with the bill's dressing taken off, for matching:
+    "M/S SHREE CREATION" and "Shree Creations" are both "shree creation",
+    "K.C. DESIGNER SUITS (A Unit of Abhilasha Creation Pvt. Ltd.)" is "kc designer suit"."""
+    text = re.sub(r"\(.*?\)", " ", (name or "").lower())
+    text = re.sub(r"^\s*(m\s*/\s*s|messrs)\.?\s+", "", text)
+    words = []
+    for word in text.split():
+        word = re.sub(r"[^a-z0-9]", "", word)
+        if not word or word in _NAME_FILLER:
+            continue
+        words.append(word[:-1] if len(word) > 3 and word.endswith("s") else word)
+    return " ".join(words)
+
+
+def _supplier_gstin(gstin: str) -> str:
+    """A 15-character GSTIN, or "" if it isn't one or is the shop's own
+    (a bill reader can pick up the buyer's GSTIN instead of the seller's)."""
+    gstin = re.sub(r"[^0-9A-Za-z]", "", gstin or "").upper()
+    own = re.sub(r"[^0-9A-Za-z]", "", Settings.get("shop_gstin", "") or "").upper()
+    return "" if len(gstin) != 15 or gstin == own else gstin
+
+
+def find_supplier(name: str, gstin: str = "") -> Supplier | None:
+    """The shop's supplier for a bill: same name, else same GSTIN, else the
+    same name once "M/S", brackets and "Pvt. Ltd." are set aside."""
+    name = re.sub(r"\s+", " ", (name or "").strip())[:120]
+    if name:
+        supplier = Supplier.query.filter(func.lower(Supplier.name) == name.lower()).first()
+        if supplier:
+            return supplier
+    gstin = _supplier_gstin(gstin)
+    if gstin:
+        supplier = Supplier.query.filter(func.upper(Supplier.gstin) == gstin).first()
+        if supplier:
+            return supplier
+    key = supplier_key(name)
+    if key:
+        return next((s for s in Supplier.query.order_by(Supplier.id) if supplier_key(s.name) == key), None)
+    return None
+
+
 def _supplier(name: str, gstin: str = "") -> Supplier:
     name = re.sub(r"\s+", " ", (name or "").strip())[:120]
     if not name:
         raise StockError("Whose bill is it? Add the supplier's name.")
-    supplier = Supplier.query.filter(func.lower(Supplier.name) == name.lower()).first()
+    gstin = _supplier_gstin(gstin)
+    supplier = find_supplier(name, gstin)
     if not supplier:
-        supplier = Supplier(name=name, gstin=(gstin or "").strip().upper()[:20])
+        supplier = Supplier(name=name, gstin=gstin)
         db.session.add(supplier)
         db.session.flush()
-    elif gstin and not supplier.gstin:
-        supplier.gstin = gstin.strip().upper()[:20]
+    elif gstin and not supplier.gstin and not Supplier.query.filter(func.upper(Supplier.gstin) == gstin).first():
+        supplier.gstin = gstin  # the first bill read with a GSTIN fills it in
     return supplier
 
 

@@ -13,6 +13,16 @@ The app has three views, switched at the top of every screen:
 | **Sale** (kumkum red) | Workers | Scan tags (Bluetooth scanner, camera or typing), change a price, take the WhatsApp number and payment, complete the sale. The customer gets a GST bill link on WhatsApp |
 | **Master** (neel blue) | Owner only | Today's sales, stock at cost and margin; inventory search; exhibitions (stall fee, pieces out and back, what is left after the fee; closing a show marks unreturned pieces missing); count stock (pieces not found on a rack are marked missing, pieces found there move there); profit and GST on the laptop dashboard; shop settings (name, address, GSTIN, racks and rooms) |
 
+**Suppliers.** The 14 suppliers on the shop's FY 2026-27 purchase sheet
+(Apr–Oct 2026) are loaded by migration `e5f6a7b8c9d0`, with their GSTINs and
+last bill dates. The Stock in picker lists the six with the latest bill, counting
+both bills saved in the app and the sheet's dates. A bill read from a photo, or
+saved, lands on the shop's supplier when the name matches, else when the GSTIN
+matches, else when the name matches once "M/S", anything in brackets and
+"Pvt. Ltd." are set aside. So "K.C. DESIGNER SUITS (A Unit of Abhilasha
+Creation Pvt. Ltd.)" is K.C. Designer Suits, not a new supplier. The shop's
+own GSTIN is never taken as a supplier's.
+
 The look is called Organza: white frosted glass over sheer layers in the view's
 colour, so anyone can tell from across the counter which view a phone is in.
 Phones set to dark mode get a night version. The type is Anek Latin; piece codes

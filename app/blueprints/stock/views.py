@@ -535,6 +535,11 @@ def api_read_bill():
         error = None
     except BillReadError as exc:
         result, error = {"supplier": "", "supplier_gstin": "", "bill_no": "", "bill_date": "", "total_inr": 0, "lines": []}, str(exc)
+    # Use the shop's name for a known supplier ("M/S SHREE CREATION" → "Shree Creation"),
+    # so the picker preselects it instead of offering a new supplier.
+    known = stock.find_supplier(result.get("supplier", ""), result.get("supplier_gstin", ""))
+    if known and known.name != result.get("supplier"):
+        result = {**result, "supplier": known.name, "supplier_printed": result.get("supplier", "")}
     bill.read_result = result
     db.session.commit()
     return jsonify(bill_id=bill.id, error=error, **result)
