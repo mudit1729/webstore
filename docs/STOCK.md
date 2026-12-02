@@ -9,9 +9,9 @@ The app has three views, switched at the top of every screen:
 
 | View | Who | What it does |
 |---|---|---|
-| **Stock in** (mehendi green) | Workers | 1. Photo of a supplier bill → Gemini reads the lines. 2. Check each item: the tag name, price and sizes (a suggested price is shown; costs and margins are not). Pick the supplier from the shop's list (the name read from the bill is picked already, and "Someone else" adds a new one). Stock in doesn't ask where the pieces go: they start on the shop's first rack, and a stock count moves them. 3. Print the 50 × 25 mm tags on a Bluetooth label printer, or send them to the shop laptop. Each piece gets a code like `D-1020-3`. Website photos are also here |
+| **Stock in** (mehendi green) | Workers | 1. Photo of a supplier bill → Gemini reads the items. 2. Check each item: the tag name, price and sizes (a suggested price is shown; costs and margins are not). Pick the supplier from the shop's list (the name read from the bill is picked already, and "Someone else" adds a new one). Stock in doesn't ask where the pieces go: they start on the shop's first rack, and a stock count moves them. 3. Print the 50 × 25 mm tags on a Bluetooth label printer, or send them to the shop laptop. Each piece gets a code like `D-1020-3`. Website photos are also here |
 | **Sale** (kumkum red) | Workers | Scan tags (Bluetooth scanner, camera or typing), change a price, take the WhatsApp number and payment, complete the sale. The customer gets a GST bill link on WhatsApp |
-| **Master** (neel blue) | Owner only | Today's sales, stock at cost and margin; inventory search; exhibitions (stall fee, pieces out and back, what is left after the fee; closing a show marks unreturned pieces missing); count stock (pieces not found on a rack are marked missing, pieces found there move there); profit and GST on the laptop dashboard; shop settings (name, address, GSTIN, racks and rooms) |
+| **Master** (neel blue) | Owner only | Today's sales, stock at cost and margin; inventory search; exhibitions (stall fee, pieces out and back, what is left after the fee; closing a show marks unreturned pieces missing); count stock (pieces not found on a rack are marked missing, pieces found there move there; pieces that reached the rack after the count began are left alone); profit and GST on the laptop dashboard; shop settings (name, address, GSTIN, racks and rooms) |
 
 **Suppliers.** The 14 suppliers on the shop's FY 2026-27 purchase sheet
 (Apr–Oct 2026) are loaded by migration `e5f6a7b8c9d0`, with their GSTINs and
@@ -124,7 +124,11 @@ works on a phone.
   5% when the piece is ₹2,500 or less before GST, 18% above.
 - `stock_moves`: every change of place or status.
 - `stock_ops`: each change from the phone, applied once. A resend after a lost
-  reply returns the first result instead of making a second sale.
+  reply returns the first result instead of making a second sale. Saving a
+  supplier bill works the same way, so a second tap or a retry never makes the
+  pieces twice.
+- Bill numbers are taken one sale at a time (a Postgres advisory lock), so two
+  phones selling in the same second get consecutive numbers.
 - The API is under `/stock/api/` and needs the signed-in shop session plus an
   `X-Stock-App: 1` header on writes. Master's routes (`/stock/api/master`,
   exhibitions, locations, shop settings, reports) also need the owner unlock
@@ -133,4 +137,4 @@ works on a phone.
 - `app/static/stock/bt-print.js` draws each tag on a canvas and sends it to
   the printer as a TSPL bitmap over Web Bluetooth.
 
-Tests: `.venv/bin/python -m pytest tests/test_stock.py tests/test_stock_reports.py`.
+Tests: `.venv/bin/python -m pytest tests/ -k stock`.

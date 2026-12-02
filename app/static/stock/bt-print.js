@@ -188,7 +188,13 @@
   }
 
   async function findChannel(server) {
-    const services = await server.getPrimaryServices();
+    let services;
+    try {
+      services = await server.getPrimaryServices();
+    } catch (e) {
+      if (e && e.name === 'NotFoundError') return null; // none of the services we know: same message as no channel
+      throw e;
+    }
     let fallback = null;
     for (const service of services) {
       let chars = [];
@@ -218,7 +224,8 @@
     }
     channel = found;
     withResponse = !!found.properties.write;
-    chunk = 180;
+    // Write-without-response is silently cut at 20 bytes unless a bigger packet size was agreed, so start small.
+    chunk = withResponse ? 180 : 20;
     settings.deviceId = device.id;
     settings.name = device.name || 'Label printer';
     saveSettings();
@@ -234,6 +241,7 @@
     } catch (e) {
       set({ status: channel ? 'connected' : 'idle' });
       if (e && e.name === 'NotFoundError') return false; // closed the list without choosing
+      if (e && e.name === 'SecurityError') throw new Error('Tap Connect and pick the printer.'); // the tap was too long ago
       throw new Error('Bluetooth is off or not allowed. Turn it on and allow Bluetooth for this site.');
     }
     try {
@@ -281,14 +289,18 @@
 
   /** Print the tags one after another. Resolves with how many were sent. */
   async function print(labels) {
+    const remembered = !!(device || (settings.deviceId && navigator.bluetooth && navigator.bluetooth.getDevices));
     if (!channel && !(await reconnect())) {
+      // A remembered printer that did not answer is off or away; the pick-a-printer list needs a fresh tap by now.
+      if (remembered) throw new Error('The printer was not found. Switch it on and keep it close, then tap Connect.');
       if (!(await choose())) throw new Error('Choose the label printer first.');
     }
     set({ status: 'printing', done: 0, total: labels.length, error: '' });
     try {
-      for (const label of labels) {
-        await write(tsplLabel(label));
+      for (let i = 0; i < labels.length; i += 1) {
+        await write(tsplLabel(labels[i]));
         set({ done: state.done + 1 });
+        if (i < labels.length - 1) await sleep(withResponse ? 200 : 700); // let the printer finish this tag before the next arrives
       }
       await sleep(300);
       set({ status: 'connected' });

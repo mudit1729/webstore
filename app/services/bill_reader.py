@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 
 from flask import current_app
 
-from app.services.stock_service import gst_rate_for, suggest_price
+from app.services.stock_service import GST_HIGH, GST_LOW, GST_THRESHOLD_PAISE, suggest_price
 
 logger = logging.getLogger(__name__)
 
@@ -49,15 +50,19 @@ class BillReadError(RuntimeError):
 
 def _number(value, default=0.0) -> float:
     try:
-        return float(str(value).replace(",", "").replace("₹", "").strip())
+        number = float(str(value).replace(",", "").replace("₹", "").strip())
     except (TypeError, ValueError):
         return default
+    return number if math.isfinite(number) else default
 
 
 def normalise(raw: dict) -> dict:
     """Clean the model's answer into what the Add stock screen shows."""
     lines = []
-    for item in raw.get("lines") or []:
+    items = raw.get("lines")
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict):
+            continue
         quantity = int(_number(item.get("quantity"), 0))
         cost_inr = round(_number(item.get("rate_inr")), 2)
         if quantity <= 0 or cost_inr <= 0:
@@ -65,7 +70,8 @@ def normalise(raw: dict) -> dict:
         cost_paise = round(cost_inr * 100)
         rate = int(_number(item.get("gst_rate"), -1))
         if rate not in VALID_GST:
-            rate = gst_rate_for(cost_paise)
+            # A supplier's rate is before GST: 5% up to Rs 2,500, 18% above.
+            rate = GST_LOW if cost_paise <= GST_THRESHOLD_PAISE else GST_HIGH
         tag_name = re.sub(r"\s+", " ", str(item.get("tag_name") or item.get("description") or "")).strip()
         lines.append({
             "description": re.sub(r"\s+", " ", str(item.get("description") or "")).strip()[:255],
@@ -99,7 +105,7 @@ def _model_refused(exc: Exception) -> bool:
 def read_bill(jpeg: bytes) -> dict:
     api_key = current_app.config.get("GEMINI_API_KEY")
     if not api_key:
-        raise BillReadError("Reading bills needs GEMINI_API_KEY. Type the lines in instead.")
+        raise BillReadError("Reading bills needs GEMINI_API_KEY. Type the items in instead.")
     import google.generativeai as genai
 
     genai.configure(api_key=api_key)
@@ -120,7 +126,11 @@ def read_bill(jpeg: bytes) -> dict:
                 logger.warning("Bill model %s refused (%s); trying %s", name, exc, models[-1])
                 continue
             logger.exception("Bill reading failed with %s", name)
-            raise BillReadError("The bill couldn't be read. Try a sharper photo, or type the lines in.") from exc
+            raise BillReadError("The bill couldn't be read. Try a sharper photo, or type the items in.") from exc
     if not isinstance(raw, dict):
-        raise BillReadError("The bill couldn't be read. Try a sharper photo, or type the lines in.")
-    return normalise(raw)
+        raise BillReadError("The bill couldn't be read. Try a sharper photo, or type the items in.")
+    try:
+        return normalise(raw)
+    except Exception as exc:  # a malformed answer that still parsed as JSON
+        logger.exception("Bill answer could not be cleaned up")
+        raise BillReadError("The bill couldn't be read. Try a sharper photo, or type the items in.") from exc

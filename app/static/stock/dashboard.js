@@ -66,14 +66,19 @@
   let report = null;
   let editingCosts = false;
 
+  let overviewSeq = 0;
+
   async function loadOverview(quiet) {
+    const seq = ++overviewSeq;
     if (!quiet) view.innerHTML = '<p class="boot">Loading…</p>';
     try {
-      report = await api('/stock/api/reports/month' + (month ? '?month=' + encodeURIComponent(month) : ''), null, quiet);
+      const fresh = await api('/stock/api/reports/month' + (month ? '?month=' + encodeURIComponent(month) : ''), null, quiet);
+      if (seq !== overviewSeq) return;
+      report = fresh;
       month = report.month;
       if (current === 'overview') drawOverview();
     } catch (err) {
-      if (!quiet && current === 'overview') view.innerHTML = problem(err.message, 'reloadOverview');
+      if (seq === overviewSeq && !quiet && current === 'overview') view.innerHTML = problem(err.message, 'reloadOverview');
     }
   }
 
@@ -95,7 +100,7 @@
     const empty = !r.pieces_sold && !end.pieces && !r.stock_start.pieces;
 
     const kpis = `<section class="kpis" aria-label="Month at a glance">
-      <div class="kpi kpi-main"><span class="kpi-label">${r.profit_paise < 0 ? 'Loss' : 'Profit'}${r.costs_complete ? '' : ' so far'}</span><span class="kpi-value">${inr(r.profit_paise)}</span>
+      <div class="kpi kpi-main"><span class="kpi-label">Profit${r.costs_complete ? '' : ' so far'}</span><span class="kpi-value">${inr(r.profit_paise)}</span>
         <span class="kpi-sub">${r.costs_complete
           ? `after GST, stock and costs${r.sales_paise && r.profit_paise > 0 ? ` · ${(r.profit_paise * 100 / r.sales_paise).toFixed(1)}% of sales` : ''}`
           : `before ${costsMissing.join(' and ')} costs, which are not added yet`}</span></div>
@@ -192,12 +197,15 @@
     const button = form.querySelector('[type=submit]');
     button.disabled = true;
     errorEl.hidden = true;
+    overviewSeq++; // a refresh already on its way must not draw the old costs over the saved ones
     try {
       report = await api('/stock/api/reports/costs', {
         month: report.month,
         staff_inr: form.staff_inr.value.trim(),
         rent_inr: form.rent_inr.value.trim(),
       });
+      overviewSeq++;
+      month = report.month;
       editingCosts = false;
       drawOverview();
     } catch (err) {

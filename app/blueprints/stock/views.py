@@ -31,6 +31,7 @@ from flask import (
 )
 from PIL import Image as PILImage
 from PIL import ImageOps
+from sqlalchemy.exc import DataError, IntegrityError
 
 from app.blueprints.stock import stock_bp
 from app.extensions import db
@@ -48,11 +49,15 @@ ASSETS = ("app.js", "app.css", "print.js", "dashboard.js", "bt-print.js")
 MAX_PHOTO_SIDE = 2000
 LOCK_AFTER = 5
 LOCK_SECONDS = 15 * 60
+LOCK_TOTAL_AFTER = 30  # wrong tries from anyone, whatever address they claim
 OWNER_IDLE_SECONDS = 10 * 60
 GRANT_SECONDS = 7 * 24 * 3600  # how long an owner's queued offline change stays valid
 
 _failures: dict[str, list[float]] = {}
 _failures_lock = threading.Lock()
+# Wrong tries per sign-in ("shop" or "owner"), kept apart from _failures so
+# clearing that dict can't reset them. The client address can be forged.
+_total_failures: dict[str, list[float]] = {"shop": [], "owner": []}
 _asset_version: str | None = None
 
 
@@ -76,12 +81,16 @@ def _locked(ip: str) -> bool:
     with _failures_lock:
         recent = [t for t in _failures.get(ip, []) if now - t < LOCK_SECONDS]
         _failures[ip] = recent
-        return len(recent) >= LOCK_AFTER
+        scope = "owner" if ip.startswith("owner:") else "shop"
+        total = [t for t in _total_failures[scope] if now - t < LOCK_SECONDS]
+        _total_failures[scope] = total
+        return len(recent) >= LOCK_AFTER or len(total) >= LOCK_TOTAL_AFTER
 
 
 def _record_failure(ip: str) -> None:
     with _failures_lock:
         _failures.setdefault(ip, []).append(time.monotonic())
+        _total_failures["owner" if ip.startswith("owner:") else "shop"].append(time.monotonic())
         if len(_failures) > 5000:  # keep memory bounded
             _failures.clear()
 
@@ -119,12 +128,17 @@ def lock_owner(revoke: bool = False) -> None:
     session.pop("stock_owner_until", None)
     if revoke and unlock_id:
         now = int(time.time())
-        db.session.add(Settings(key=REVOKED + str(unlock_id)[:40], value=str(now)))
+        key = REVOKED + str(unlock_id)[:40]
+        if db.session.get(Settings, key) is None:  # revoked already: nothing to add
+            db.session.add(Settings(key=key, value=str(now)))
         # An unlock can't outlive 10 idle minutes, so a day of history is plenty.
         Settings.query.filter(
             Settings.key.like(REVOKED + "%"), Settings.value < str(now - 24 * 3600)
         ).delete(synchronize_session=False)
-        db.session.commit()
+        try:
+            db.session.commit()
+        except IntegrityError:  # another request revoked it at the same moment
+            db.session.rollback()
 
 
 def owner_unlocked(touch: bool = True) -> bool:
@@ -239,6 +253,9 @@ def api(fn):
         except StockError as exc:
             db.session.rollback()
             return jsonify(error=str(exc)), 400
+        except (OverflowError, DataError):  # an id too big for the database
+            db.session.rollback()
+            return jsonify(error="Not found."), 404
 
     return wrapper
 
@@ -510,7 +527,7 @@ def api_ops():
     results = []
     for op in ops:
         op = op if isinstance(op, dict) else {}
-        if op.get("kind") in stock.OWNER_OPS:
+        if isinstance(op.get("kind"), str) and op["kind"] in stock.OWNER_OPS:
             if owner_now is None:
                 owner_now = owner_unlocked()
             if not (owner_now or grant_ok(op.get("grant"))):

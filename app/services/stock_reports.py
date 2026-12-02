@@ -119,26 +119,38 @@ def save_month_costs(data: dict) -> dict:
 def _stock_at(moments: list[datetime]) -> list[dict]:
     """Pieces in stock at each moment, with those older than UNSOLD_DAYS.
 
-    A piece counts from when it was received until it was sold. A piece now
-    marked missing stops counting when it was marked missing.
+    A piece counts from when it was received until it was sold. While it was
+    missing it does not count: a "MISSING" move opens a missing period and the
+    next later move of any other reason (found, counted, moved, sold) closes it,
+    so a piece found or sold later still stays out of the months it was gone.
     """
-    missing_since = dict(
-        db.session.query(StockMove.piece_id, func.max(StockMove.at))
-        .filter(StockMove.reason == "MISSING")
-        .group_by(StockMove.piece_id)
-        .all()
-    )
+    missing_ids = [row[0] for row in db.session.query(StockMove.piece_id).filter(StockMove.reason == "MISSING").distinct()]
+    gone_periods: dict[int, list[list]] = {}
+    if missing_ids:
+        moves = (
+            db.session.query(StockMove.piece_id, StockMove.reason, StockMove.at)
+            .filter(StockMove.piece_id.in_(missing_ids))
+            .order_by(StockMove.at, StockMove.id)
+            .all()
+        )
+        for piece_id, reason, at in moves:
+            periods = gone_periods.setdefault(piece_id, [])
+            if reason == "MISSING":
+                if not periods or periods[-1][1] is not None:
+                    periods.append([aware(at), None])
+            elif periods and periods[-1][1] is None:
+                periods[-1][1] = aware(at)
     rows = db.session.query(Piece.id, Piece.cost_paise, Piece.received_at, Piece.sold_at, Piece.status).all()
     out = [{"pieces": 0, "cost_paise": 0, "old_pieces": 0, "old_cost_paise": 0} for _ in moments]
     for piece_id, cost, received, sold, status in rows:
         received, sold = aware(received), aware(sold)
-        gone = aware(missing_since.get(piece_id)) if status == "MISSING" else None
+        periods = gone_periods.get(piece_id, [])
         for index, moment in enumerate(moments):
             if received is None or received >= moment:
                 continue
             if sold is not None and sold < moment:
                 continue
-            if gone is not None and gone < moment:
+            if any(start < moment and (end is None or end >= moment) for start, end in periods):
                 continue
             totals = out[index]
             totals["pieces"] += 1
@@ -414,12 +426,18 @@ def pieces_list(q: str = "", status: str = "", place: str = "") -> dict:
         query = query.filter(Piece.status == status)
     if place:
         try:
-            query = query.filter(Piece.location_id == int(place))
+            place_id = int(place)
         except ValueError:
             raise StockError("Choose a place from the list.")
+        if not 1 <= place_id <= 2147483647:
+            raise StockError("Choose a place from the list.")
+        query = query.filter(Piece.location_id == place_id)
     words = re.sub(r"\s+", " ", (q or "").strip())[:60]
     for word in words.split(" ") if words else []:
-        like = f"%{word.replace('%', '').replace('_', '')}%"
+        word = word.replace("%", "").replace("_", "").replace("\\", "")
+        if not word:
+            continue
+        like = f"%{word}%"
         query = query.filter(or_(Piece.code.ilike(like), Product.title.ilike(like), Supplier.name.ilike(like), Piece.size.ilike(like)))
     total, cost, price = query.with_entities(
         func.count(Piece.id), func.coalesce(func.sum(Piece.cost_paise), 0), func.coalesce(func.sum(Piece.price_paise), 0)

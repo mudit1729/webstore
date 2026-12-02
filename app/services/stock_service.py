@@ -56,6 +56,10 @@ MAX_PRICE_PAISE = 10_00_000 * 100  # ₹10 lakh; anything above is a typing slip
 MAX_PIECES_PER_LINE = 200
 UNSOLD_DAYS = 90
 PRINTER_FRESH_SECONDS = 120
+# The shop started using the app in 2026. A time before that is a phone whose
+# clock has reset, not a real sale or count.
+EARLIEST_OP = datetime(2026, 1, 1, tzinfo=timezone.utc)
+BILL_NO_LOCK = 7265001  # any fixed number: names the Postgres lock for taking a bill number
 
 
 class StockError(ValueError):
@@ -103,9 +107,12 @@ def parse_day(value) -> date | None:
 
 def rupees_to_paise(value, field: str, allow_zero: bool = False) -> int:
     try:
-        paise = round(float(str(value).replace(",", "").replace("₹", "").strip()) * 100)
+        number = float(str(value).replace(",", "").replace("₹", "").strip())
     except (TypeError, ValueError):
         raise StockError(f"{field} must be a number of rupees.")
+    if not math.isfinite(number):
+        raise StockError(f"{field} must be a number of rupees.")
+    paise = round(number * 100)
     if paise < 0 or (paise == 0 and not allow_zero) or paise > MAX_PRICE_PAISE:
         raise StockError(f"{field} must be between ₹1 and ₹10,00,000.")
     return paise
@@ -144,7 +151,7 @@ def size_key(size: str):
 
 
 def clean_phone(value: str) -> str:
-    digits = re.sub(r"\D", "", value or "")
+    digits = re.sub(r"\D", "", str(value) if value else "")
     if len(digits) == 10:
         digits = "91" + digits
     elif len(digits) == 11 and digits.startswith("0"):
@@ -199,6 +206,8 @@ def list_locations() -> list[dict]:
 
 
 def add_location(name: str, kind: str = "SHOP") -> dict:
+    if name is not None and not isinstance(name, str):
+        raise StockError("Give the rack or room a name.")
     name = (name or "").strip()[:80]
     if not name:
         raise StockError("Give the rack or room a name.")
@@ -223,7 +232,14 @@ def default_location() -> StockLocation:
 
 
 def _location(location_id, allow_closed_exhibition: bool = False) -> StockLocation:
-    loc = db.session.get(StockLocation, int(location_id)) if location_id else None
+    loc = None
+    if location_id:
+        try:
+            number = int(location_id)
+        except (TypeError, ValueError, OverflowError):
+            number = 0
+        if 0 < number < 2**31:
+            loc = db.session.get(StockLocation, number)
     if not loc:
         raise StockError("That rack or place no longer exists.")
     if loc.kind == "EXHIBITION" and not allow_closed_exhibition:
@@ -278,8 +294,8 @@ def sync_payload(since: str | None) -> dict:
             cutoff = parse_when(since) - timedelta(seconds=5)
             query = query.filter(Piece.updated_at >= cutoff)
             full = False
-        except StockError:
-            pass
+        except (StockError, OverflowError):
+            pass  # an unreadable or absurd `since` means a full sync
     return {
         "now": now.isoformat(),
         "full": full,
@@ -429,37 +445,65 @@ def _next_dress_id() -> str:
 def _clean_sizes(raw, quantity: int) -> list[str]:
     """{"S": 2, "M": 2} → ["S", "S", "M", "M"], checked against the piece count."""
     sizes: list[str] = []
+    if raw and not isinstance(raw, dict):
+        raise StockError("The sizes could not be read.")
     for size, count in (raw or {}).items():
         size = re.sub(r"\s+", " ", str(size).strip())[:20]
         try:
             count = int(count)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             raise StockError(f"Size {size}: the number of pieces must be a whole number.")
         if count < 0:
             raise StockError(f"Size {size}: the number of pieces can't be negative.")
+        if count > MAX_PIECES_PER_LINE:
+            raise StockError(f"Size {size}: at most {MAX_PIECES_PER_LINE} pieces.")
         sizes.extend([size] * count)
     if not sizes:
         return [""] * quantity
     if len(sizes) != quantity:
-        raise StockError(f"The sizes add up to {len(sizes)} pieces, but the line has {quantity}.")
+        raise StockError(f"The sizes add up to {len(sizes)} pieces, but the item has {quantity}.")
     return sorted(sizes, key=size_key)
 
 
 def save_bill(data: dict) -> dict:
     """Turn a checked bill into designs (D-xxxx) and tagged pieces (D-xxxx-n)."""
+    ref = data.get("ref")
+    ref = ref if isinstance(ref, str) and REF_PATTERN.match(ref) else None
+    if ref:  # the same save sent again after a lost reply
+        done = db.session.get(AppliedOp, ref)
+        if done and done.kind == "bill":
+            return done.result
     lines = data.get("lines") or []
+    if not isinstance(lines, list):
+        raise StockError("The items on the bill could not be read.")
     if not lines:
-        raise StockError("The bill has no lines to save.")
-    supplier = _supplier(data.get("supplier", ""), data.get("supplier_gstin", ""))
+        raise StockError("The bill has no items to save.")
+    for number, line in enumerate(lines, start=1):
+        if not isinstance(line, dict):
+            raise StockError(f"Item {number}: could not be read.")
+    supplier_name, supplier_gstin = data.get("supplier") or "", data.get("supplier_gstin") or ""
+    if not isinstance(supplier_name, str) or not isinstance(supplier_gstin, str):
+        raise StockError("The supplier's name and GSTIN must be text.")
+    bill_id_number = None
+    if data.get("bill_id"):
+        try:
+            bill_id_number = int(data["bill_id"])
+        except (TypeError, ValueError, OverflowError):
+            bill_id_number = 0
+        if not 0 < bill_id_number < 2**31:
+            raise StockError("That bill photo could not be found. Start again from Add stock.")
+    supplier = _supplier(supplier_name, supplier_gstin)
     bill_no = str(data.get("bill_no") or "").strip()[:40]
+    bill_date = parse_day(data.get("bill_date"))
     if bill_no:
-        dup = SupplierBill.query.filter_by(supplier_id=supplier.id, bill_no=bill_no, status="SAVED").first()
-        if dup:
-            raise StockError(f"Bill {bill_no} from {supplier.name} is already saved.")
+        # Suppliers restart their numbers each financial year.
+        for dup in SupplierBill.query.filter_by(supplier_id=supplier.id, bill_no=bill_no, status="SAVED"):
+            if not dup.bill_date or not bill_date or financial_year(dup.bill_date) == financial_year(bill_date):
+                raise StockError(f"Bill {bill_no} from {supplier.name} is already saved.")
 
     bill = None
-    if data.get("bill_id"):
-        bill = db.session.get(SupplierBill, int(data["bill_id"]))
+    if bill_id_number:
+        bill = SupplierBill.query.filter_by(id=bill_id_number).with_for_update().first()
         if not bill or bill.status != "DRAFT":
             raise StockError("That bill photo has already been used. Start again from Add stock.")
     if bill is None:
@@ -467,7 +511,7 @@ def save_bill(data: dict) -> dict:
         db.session.add(bill)
     bill.supplier_id = supplier.id
     bill.bill_no = bill_no
-    bill.bill_date = parse_day(data.get("bill_date"))
+    bill.bill_date = bill_date
     bill.total_paise = rupees_to_paise(data.get("total_inr") or 0, "The bill total", allow_zero=True)
     bill.status = "SAVED"
     bill.saved_at = utcnow()
@@ -479,7 +523,7 @@ def save_bill(data: dict) -> dict:
     received_at = utcnow()
     made = []
     for number, line in enumerate(lines, start=1):
-        label = f"Line {number}"
+        label = f"Item {number}"
         title = re.sub(r"\s+", " ", str(line.get("title") or "").strip())[:255]
         if not title:
             raise StockError(f"{label}: add the name for the tag.")
@@ -491,10 +535,16 @@ def save_bill(data: dict) -> dict:
             raise StockError(f"{label}: the number of pieces must be between 1 and {MAX_PIECES_PER_LINE}.")
         cost = rupees_to_paise(line.get("cost_inr"), f"{label}: the cost")
         price = rupees_to_paise(line.get("price_inr"), f"{label}: the selling price")
-        try:
-            cost_rate = int(line.get("gst_rate") if line.get("gst_rate") not in (None, "") else gst_rate_for(cost))
-        except (TypeError, ValueError):
-            raise StockError(f"{label}: the GST rate must be a number.")
+        if line.get("gst_rate") in (None, ""):
+            cost_rate = GST_LOW if cost <= GST_THRESHOLD_PAISE else GST_HIGH  # cost is before GST
+        else:
+            try:
+                typed = float(line["gst_rate"])  # "5" and "5.0" are both 5
+                cost_rate = int(typed) if typed.is_integer() else -1
+            except (TypeError, ValueError, OverflowError):
+                cost_rate = -1
+            if cost_rate not in (0, 5, 12, 18, 28):
+                raise StockError(f"{label}: GST on the bill should be 0, 5, 12, 18 or 28.")
         sizes = _clean_sizes(line.get("sizes"), quantity)
         hsn = re.sub(r"\D", "", str(line.get("hsn") or ""))[:10]
 
@@ -534,17 +584,27 @@ def save_bill(data: dict) -> dict:
         refresh_product(product)
         made.append({"dress_id": product.dress_id, "title": title, "price_paise": price, "codes": codes})
 
-    db.session.commit()
-    return {
+    result = {
         "bill_id": bill.id,
         "supplier": supplier.name,
         "products": made,
         "codes": [code for item in made for code in item["codes"]],
     }
+    if ref:
+        db.session.add(AppliedOp(client_ref=ref, kind="bill", result=result))
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()  # the same save arrived twice at once
+        done = db.session.get(AppliedOp, ref) if ref else None
+        if done:
+            return done.result
+        raise StockError("The bill could not be saved. Try again.")
+    return result
 
 
 # ── ops from the phone ─────────────────────────────────────────────────
-def _pieces_by_code(codes) -> dict[str, Piece]:
+def _pieces_by_code(codes, lock: bool = False) -> dict[str, Piece]:
     wanted = []
     for code in codes or []:
         code = str(code or "").strip().upper()
@@ -552,7 +612,10 @@ def _pieces_by_code(codes) -> dict[str, Piece]:
             wanted.append(code)
     if not wanted:
         return {}
-    rows = Piece.query.filter(Piece.code.in_(wanted)).all()
+    query = Piece.query.filter(Piece.code.in_(wanted))
+    if lock:  # two phones selling one piece go one after the other (Postgres)
+        query = query.order_by(Piece.code).with_for_update()
+    rows = query.all()
     found = {p.code: p for p in rows}
     return {code: found.get(code) for code in wanted}
 
@@ -565,6 +628,10 @@ def _sold_note(piece: Piece) -> str:
 
 def next_bill_no(day: date) -> str:
     prefix = f"{BILL_PREFIX}/{financial_year(day)}/"
+    if db.session.get_bind().dialect.name == "postgresql":
+        # One sale at a time takes a number; the next waits until this one is
+        # saved. The lock is let go when the sale's transaction ends.
+        db.session.execute(db.text("SELECT pg_advisory_xact_lock(:key)"), {"key": BILL_NO_LOCK})
     last = (
         db.session.query(Sale.bill_no)
         .filter(Sale.bill_no.like(prefix + "%"))
@@ -581,7 +648,7 @@ def _apply_sale(op: dict, ref: str, at: datetime) -> dict:
         raise StockError("Choose how the customer paid.")
     phone = clean_phone(op.get("customer_phone", ""))
     items = op.get("items") or []
-    pieces = _pieces_by_code([item.get("code") for item in items])
+    pieces = _pieces_by_code([item.get("code") for item in items], lock=True)
     prices = {str(item.get("code") or "").strip().upper(): item.get("price_paise") for item in items}
     problems, chosen = [], []
     for code, piece in pieces.items():
@@ -616,10 +683,14 @@ def _apply_sale(op: dict, ref: str, at: datetime) -> dict:
     db.session.flush()
     touched = set()
     for piece in chosen:
-        try:
-            price = int(prices.get(piece.code) or piece.price_paise)
-        except (TypeError, ValueError):
+        price = prices.get(piece.code)
+        if price is None:
             price = piece.price_paise
+        else:
+            try:
+                price = int(price)
+            except (TypeError, ValueError, OverflowError):
+                raise StockError(f"{piece.code}: the price must be a number.")
         if not 100 <= price <= MAX_PRICE_PAISE:
             raise StockError(f"{piece.code}: the price must be between ₹1 and ₹10,00,000.")
         rate = gst_rate_for(price)
@@ -692,7 +763,21 @@ def _apply_move(op: dict, ref: str, at: datetime) -> dict:
 def _apply_count(op: dict, ref: str, at: datetime) -> dict:
     location = _location(op.get("location_id"))
     scanned = _pieces_by_code(op.get("codes"))
-    expected = Piece.query.filter_by(location_id=location.id, status="IN_STOCK").all()
+    started = parse_when(op.get("started_at"), default=at)
+    on_rack = Piece.query.filter_by(location_id=location.id, status="IN_STOCK").all()
+    # Only pieces already on this rack when the count began can be missing.
+    arrivals = dict(
+        db.session.query(StockMove.piece_id, func.max(StockMove.at))
+        .join(Piece, Piece.id == StockMove.piece_id)
+        .filter(StockMove.to_location_id == location.id, Piece.location_id == location.id, Piece.status == "IN_STOCK")
+        .group_by(StockMove.piece_id)
+        .all()
+    )
+    expected = []
+    for piece in on_rack:
+        arrived = aware(arrivals.get(piece.id) or piece.received_at)
+        if arrived is None or arrived <= started:
+            expected.append(piece)
     scanned_codes = set(scanned)
     problems, moved_here, touched = [], [], set()
     for code, piece in scanned.items():
@@ -723,7 +808,7 @@ def _apply_count(op: dict, ref: str, at: datetime) -> dict:
     db.session.add(
         StockCount(
             location_id=location.id,
-            started_at=parse_when(op.get("started_at"), default=at),
+            started_at=started,
             finished_at=at,
             expected_count=len(expected),
             scanned_count=len([p for p in scanned.values() if p is not None]),
@@ -762,16 +847,28 @@ def apply_op(op: dict) -> dict:
     done = db.session.get(AppliedOp, ref)
     if done:
         return done.result
-    handler = OP_HANDLERS.get(kind)
+    handler = OP_HANDLERS.get(kind) if isinstance(kind, str) else None
     if handler is None:
         return {"ref": ref, "ok": False, "error": f"Unknown kind of change: {kind!r}."}
     for attempt in range(3):
         try:
             at = parse_when(op.get("at"))
+            if at < EARLIEST_OP:  # a phone clock that is badly wrong
+                at = utcnow()
             result = {"ref": ref, "kind": kind, "ok": True, **handler(op, ref, at)}
         except StockError as exc:
             db.session.rollback()
             result = {"ref": ref, "kind": kind, "ok": False, "error": str(exc)}
+        except IntegrityError:
+            # Two sales took the same bill number (or this op landed meanwhile).
+            db.session.rollback()
+            done = db.session.get(AppliedOp, ref)
+            if done:
+                return done.result
+            continue
+        except (TypeError, ValueError, KeyError, AttributeError, OverflowError):
+            db.session.rollback()
+            result = {"ref": ref, "kind": kind, "ok": False, "error": "This change could not be read and was not saved."}
         db.session.add(AppliedOp(client_ref=ref, kind=kind, result=result))
         try:
             db.session.commit()
@@ -783,7 +880,10 @@ def apply_op(op: dict) -> dict:
             done = db.session.get(AppliedOp, ref)
             if done:
                 return done.result
-    return {"ref": ref, "kind": kind, "ok": False, "error": "The server was busy; this change will be sent again."}
+    return {
+        "ref": ref, "kind": kind, "ok": False, "retry": True,
+        "error": "The server was busy; this change will be sent again.",
+    }
 
 
 def apply_ops(ops) -> list[dict]:

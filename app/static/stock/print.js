@@ -21,6 +21,8 @@
   let jobs = [];
   let printing = false;
   let askDone = null; // job id waiting for "did it print?"
+  const sent = new Set(); // jobs this page has already sent to the printer: never print them again by themselves
+  const drawFailed = new Set(); // jobs whose tags could not be drawn: left for a person to press Print
 
   async function api(path, method = 'GET') {
     const res = await fetch(path, { method, headers: { 'X-Stock-App': '1', 'Content-Type': 'application/json' }, body: method === 'POST' ? '{}' : undefined, credentials: 'same-origin', cache: 'no-store' });
@@ -62,8 +64,9 @@
         return r.text();
       })));
       sheet.innerHTML = svgs.map((svg) => `<div class="tag">${svg}</div>`).join('');
-      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      await new Promise((resolve) => setTimeout(resolve, 50)); // a timer, not requestAnimationFrame: that never runs in a hidden tab
       window.print(); // blocks until the print window closes
+      sent.add(job.id);
       if (auto.checked) {
         await markDone(job.id);
       } else {
@@ -71,6 +74,7 @@
         draw();
       }
     } catch (e) {
+      if (!sent.has(job.id)) drawFailed.add(job.id);
       setStatus(false, e.message);
     } finally {
       sheet.innerHTML = '';
@@ -92,7 +96,11 @@
       jobs = data.jobs;
       setStatus(true, `Ready · checked ${time(Date.now())}`);
       draw();
-      if (auto.checked && jobs.length && askDone == null) printJob(jobs[0]);
+      const next = auto.checked && askDone == null ? jobs.find((j) => !drawFailed.has(j.id)) : null;
+      if (next) {
+        if (sent.has(next.id)) markDone(next.id).catch((err) => setStatus(false, err.message)); // printed already: only tell the server
+        else printJob(next);
+      }
     } catch (e) {
       setStatus(false, 'Not connected · retrying');
     }

@@ -2,8 +2,8 @@
 // The app itself queues sales and scans while offline; this only caches
 // the app's own page and files. Version {{ version }}.
 const CACHE = 'rangoli-stock-{{ version }}';
+// '/stock' is cached separately in install: it may redirect to the sign-in page.
 const SHELL = [
-  '/stock',
   '/static/stock/app.css?v={{ version }}',
   '/static/stock/app.js?v={{ version }}',
   '/static/stock/bt-print.js?v={{ version }}',
@@ -13,7 +13,15 @@ const SHELL = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting())
+    caches.open(CACHE)
+      .then(async (cache) => {
+        await cache.addAll(SHELL);
+        try {
+          const response = await fetch('/stock', { credentials: 'same-origin' });
+          if (response.ok && !response.redirected) await cache.put('/stock', response);
+        } catch (e) { /* offline or signed out: the app page is saved on the next visit */ }
+      })
+      .then(() => self.skipWaiting())
   );
 });
 

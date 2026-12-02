@@ -267,17 +267,20 @@
   }
 
   async function doFlush() {
-    if (!S.outbox.length) return false;
+    if (!S.outbox.length) return { failed: false, sale: false };
     S.busy = true;
     paintStatus();
     let failed = false;
+    let sale = false; // a sale left the outbox, so today's figures changed
     try {
       while (S.outbox.length) {
         const batch = S.outbox.slice(0, 25);
         const { results } = await api('/stock/api/ops', { method: 'POST', json: { ops: batch } });
         const done = new Set();
         (results || []).forEach((r) => {
+          if (r.retry) return; // the server was busy: stays in the outbox, sent again next time
           done.add(r.ref);
+          if (r.kind === 'sale') sale = true;
           if (r.kind === 'sale') S.sales[r.ref] = r.ok ? r.sale : { failed: r.error };
           if (!r.ok) {
             failed = true;
@@ -299,7 +302,7 @@
       S.busy = false;
       paintStatus();
     }
-    return failed;
+    return { failed, sale };
   }
 
   function noteTitle(r, ok) {
@@ -322,19 +325,38 @@
     save('pieces', 'locations', 'exhibitions', 'suppliers', 'since');
   }
 
+  // A request that arrives while a sync is running waits for it, then runs
+  // one more sync with every waiting caller's options merged.
   let syncing = null;
+  let followUp = null;
   function syncNow(opts) {
-    if (!syncing) syncing = doSync(opts || {}).finally(() => { syncing = null; });
-    return syncing;
+    const o = { full: !!(opts && opts.full), home: !(opts && opts.home === false) };
+    if (!syncing) {
+      syncing = doSync(o).finally(() => { syncing = null; });
+      return syncing;
+    }
+    if (followUp) {
+      followUp.opts = { full: followUp.opts.full || o.full, home: followUp.opts.home || o.home };
+    } else {
+      followUp = { opts: o };
+      followUp.promise = syncing.catch(() => {}).then(() => {
+        const next = followUp.opts;
+        followUp = null;
+        return syncNow(next);
+      });
+    }
+    return followUp.promise;
   }
 
   async function doSync({ full = false, home = true }) {
-    const failed = await flush();
+    const { failed, sale } = await flush();
     try {
       await pull(full || failed);
-      if (home) {
+      if (home || sale) {
         S.home = await api('/stock/api/home');
         save('home');
+      }
+      if (home) {
         if (viewOf(route()) === 'master' && ownerOpen()) S.master = await api('/stock/api/master', { background: true });
       }
     } catch (e) { /* offline: keep what we have */ }
@@ -506,7 +528,7 @@
       <section class="card stack hero-card">
         <span class="hero-icon">${ICON.doc}</span>
         <h2 class="mid">New stock from a supplier bill</h2>
-        <p class="muted">Lay the bill flat in good light, with all of it in the photo. The app reads the supplier, the bill number and each line. You check them, then print the tags.</p>
+        <p class="muted">Lay the bill flat in good light, with all of it in the photo. The app reads the supplier, the bill number and each item. You check them, then print the tags.</p>
         <label class="btn btn-primary btn-block btn-big">${ICON.camera}Take a photo of the bill
           <input type="file" accept="image/*" capture="environment" data-file="bill" hidden></label>
         <div class="grid-2 btns">
@@ -645,10 +667,10 @@
           <output>${value}</output>
           <button type="button" data-act="size" data-line="${n}" data-size="${esc(size)}" data-step="1" aria-label="One more ${esc(size)}">+</button></div>`;
       }).join('');
-      return `<article class="card stack line-card" aria-label="Line ${n + 1}">
-        <div class="line-head"><span>${line.description ? 'On the bill: ' + esc(line.description) : `Line ${n + 1}`}</span>
+      return `<article class="card stack line-card" aria-label="Item ${n + 1}">
+        <div class="line-head"><span>${line.description ? 'On the bill: ' + esc(line.description) : `Item ${n + 1}`}</span>
           <span class="row nowrap">${line.hsn ? `<span>HSN ${esc(line.hsn)}</span>` : ''}
-          ${bill.lines.length > 1 ? `<button class="remove" data-act="dropLine" data-line="${n}" aria-label="Remove line ${n + 1}">×</button>` : ''}</span></div>
+          ${bill.lines.length > 1 ? `<button class="remove" data-act="dropLine" data-line="${n}" aria-label="Remove item ${n + 1}">×</button>` : ''}</span></div>
         <div class="grid-2">
           <label class="field"><span>Pieces</span><input type="number" inputmode="numeric" min="1" max="200" value="${esc(line.quantity)}" data-bind="bill.lines.${n}.quantity" data-type="int"></label>
           <label class="field"><span>Cost each, before GST (₹)</span><input type="number" inputmode="decimal" min="0" step="0.01" value="${esc(line.cost_inr)}" data-bind="bill.lines.${n}.cost_inr"></label>
@@ -675,7 +697,7 @@
       <button class="btn btn-block" data-act="addLine">Add another item</button>
       <div class="sticky-foot">
         <span class="small muted center" id="bill-summary">${billSummary(bill)}</span>
-        <button class="btn btn-primary btn-block btn-big" data-act="saveBill" id="save-bill">Save and print ${count(billPieces(bill), 'tag')}</button>
+        <button class="btn btn-primary btn-block btn-big" data-act="saveBill" id="save-bill"${savingBill ? ' disabled' : ''}>${savingBill ? 'Saving…' : `Save and print ${count(billPieces(bill), 'tag')}`}</button>
         <button class="btn btn-quiet" data-act="discardBill">Start again</button>
       </div>
     </section>`;
@@ -929,8 +951,9 @@
   function saleDone(done) {
     const saved = S.sales[done.ref];
     const pending = S.outbox.some((op) => op.ref === done.ref);
+    const refused = !!(saved && saved.failed);
     let bill;
-    if (saved && saved.failed) {
+    if (refused) {
       bill = alertBox('bad', 'The sale was not saved', saved.failed);
     } else if (saved && saved.customer_phone) {
       const msg = `Thank you for shopping at ${(S.shop && S.shop.name) || 'Rangoli Boutique'}! Your bill ${saved.bill_no} for ${inr(saved.total_paise)}: ${saved.bill_url}`;
@@ -945,15 +968,18 @@
       bill = `<p class="muted">${pending && !S.online ? 'Saved on this phone. The bill number and WhatsApp bill come as soon as the phone is back online.' : 'Sending…'}</p>`;
     }
     const t = todayTotals();
+    // What the server really sold may be less than what the phone sent.
+    const total = saved && !refused && saved.total_paise != null ? saved.total_paise : done.total;
+    const codes = saved && !refused && Array.isArray(saved.items) ? saved.items.map((i) => i.code) : done.codes;
     return `<section class="screen">
       ${switcher('sale')}
       ${topBar('Sale', { sub: esc(placeName(S.sell.where)) })}
       ${notesFor('sale')}
       <div class="card stack done-card">
-        <div class="done-mark">${ICON.check}</div>
-        <h2 class="mid">Sale saved · ${inr(done.total)}</h2>
+        ${refused ? '' : `<div class="done-mark">${ICON.check}</div>`}
+        <h2 class="mid">${refused ? 'Sale not saved' : `Sale saved · ${inr(total)}`}</h2>
         ${bill}
-        <p class="small muted">${esc(done.codes.join(', '))} ${done.codes.length === 1 ? 'is' : 'are'} out of the stock list.</p>
+        ${refused || !codes.length ? '' : `<p class="small muted">${esc(codes.join(', '))} ${codes.length === 1 ? 'is' : 'are'} out of the stock list.</p>`}
       </div>
       <button class="btn btn-block btn-big${saved && saved.customer_phone && !saved.failed ? '' : ' btn-primary'}" data-act="nextCustomer">Next customer</button>
       <p class="small muted center">Today at ${esc(placeName(S.sell.where))} and everywhere: ${count(t.bills, 'bill')} · ${inr(t.paise)}</p>
@@ -1317,6 +1343,7 @@
   }
 
   function onScan(raw) {
+    touchOwner(); // camera scans raise no pointer or key event
     const code = normCode(raw);
     if (!code) return '';
     const screen = route();
@@ -1355,9 +1382,39 @@
   // when no text box has focus.
   let keyBuffer = '';
   let lastKey = 0;
+  // A text box other than the scan box can still have focus (say, a price just
+  // changed). A fast burst of keys ending in Enter that looks like a piece code
+  // is a scan: undo what it typed into the box and scan it.
+  let fieldBuffer = '';
+  let fieldLast = 0;
+  let fieldEl = null;
+  let fieldBefore = '';
+  function fieldScan(e, t) {
+    const now = performance.now();
+    if (t !== fieldEl || now - fieldLast > 80) { fieldBuffer = ''; fieldEl = t; fieldBefore = t.value; }
+    fieldLast = now;
+    if (e.key === 'Enter') {
+      const code = normCode(fieldBuffer);
+      const burst = fieldBuffer.length >= 4 && /^[A-Z0-9]+(-[A-Z0-9]+)+$/.test(code) && /\d/.test(code);
+      const raw = fieldBuffer;
+      fieldBuffer = '';
+      if (!burst) return;
+      e.preventDefault();
+      t.value = fieldBefore;
+      t.dispatchEvent(new Event('input', { bubbles: true }));
+      t.blur();
+      onScan(raw);
+    } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      fieldBuffer += e.key;
+    }
+  }
+
   document.addEventListener('keydown', (e) => {
     const t = e.target;
-    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT')) return;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT')) {
+      if (t.tagName !== 'SELECT' && t.id !== 'scan-input') fieldScan(e, t);
+      return;
+    }
     const now = performance.now();
     if (now - lastKey > 80) keyBuffer = '';
     lastKey = now;
@@ -1451,11 +1508,12 @@
   }
 
   // ── actions ───────────────────────────────────────────────────────────
+  let savingBill = false;
   const ACT = {
     go: (d) => go(d.to),
     view: (d) => go(entryFor(d.to)),
     sync: () => syncNow({ home: true }),
-    fullSync: () => { toast('Updating…'); syncNow({ full: true }).then(() => toast('Stock list updated.')); },
+    fullSync: () => { toast('Updating…'); syncNow({ full: true }).then(() => { render(); toast('Stock list updated.'); }); },
     camera: () => openCamera(),
     dismiss: (d) => { S.notes = S.notes.filter((n) => n.id !== d.id); save('notes'); render(); },
     lockMaster: () => { lockOwner(true); render(); },
@@ -1466,7 +1524,8 @@
     completeSale: () => {
       const sale = S.sell;
       if (!sale.items.length) return;
-      const phone = digits(sale.phone);
+      let phone = digits(sale.phone);
+      if (phone.length === 11 && phone.startsWith('0')) phone = phone.slice(1); // 09876543210 → 9876543210
       if (phone && !(phone.length === 10 || (phone.length === 12 && phone.startsWith('91')))) {
         toast('The WhatsApp number should have 10 digits.', true);
         return;
@@ -1522,6 +1581,7 @@
       setTimeout(() => { S.ui.confirmDiscard = false; }, 4000);
     },
     saveBill: async (d, el) => {
+      if (savingBill) return;
       const bill = S.bill;
       if (!String(bill.supplier || '').trim()) {
         S.ui.editBill = true;
@@ -1541,23 +1601,32 @@
       // New stock always starts on the shop's first rack.
       if (!loc(bill.location_id)) { const place = shelfPlaces()[0]; bill.location_id = place ? place.id : null; }
       delete bill.exhibition_location_id;
+      if (!bill.ref) { bill.ref = newRef(); save('bill'); } // a retry of this bill carries the same ref
+      savingBill = true;
       el.disabled = true;
       el.textContent = 'Saving…';
+      let saved;
       try {
-        const saved = await api('/stock/api/bills', { method: 'POST', json: bill });
-        S.bill = null;
-        S.ui.editBill = false;
-        S.ui.otherSupplier = false;
-        S.tags = { codes: saved.codes, stage: 'list', preview: saved.codes[0] };
-        save('bill', 'tags');
-        await syncNow({ home: true });
-        toast(`${count(saved.codes.length, 'piece')} saved.`);
-        go('tags');
+        saved = await api('/stock/api/bills', { method: 'POST', json: bill });
       } catch (e) {
         toast(e.message, true);
-        el.disabled = false;
-        el.textContent = 'Try saving again';
+        const button = document.getElementById('save-bill') || el; // the screen may have been redrawn
+        button.disabled = false;
+        button.textContent = 'Try saving again';
+        return;
+      } finally {
+        savingBill = false;
       }
+      S.bill = null;
+      S.ui.editBill = false;
+      S.ui.otherSupplier = false;
+      // Tags still waiting from an earlier bill stay in the list.
+      const earlier = tagsWaiting() ? S.tags.codes : [];
+      S.tags = { codes: [...earlier, ...saved.codes.filter((c) => !earlier.includes(c))], stage: 'list', preview: saved.codes[0] };
+      save('bill', 'tags');
+      await syncNow({ home: true });
+      toast(`${count(saved.codes.length, 'piece')} saved.`);
+      go('tags');
     },
 
     previewTag: (d) => { S.tags.preview = d.code; save('tags'); render(); },
@@ -1706,7 +1775,10 @@
     place: async (form) => {
       try {
         await api('/stock/api/locations', { method: 'POST', json: Object.fromEntries(new FormData(form)) });
-        await syncNow({ home: false }); toast('Added.');
+        await syncNow({ home: false });
+        form.reset();
+        render();
+        toast('Added.');
       } catch (e) { toast(e.message, true); }
     },
     logout: () => {
@@ -1756,7 +1828,7 @@
         if (sum) sum.innerHTML = sizeLabel(f);
       });
       const button = document.getElementById('save-bill');
-      if (button) button.textContent = `Save and print ${count(billPieces(S.bill), 'tag')}`;
+      if (button && !savingBill) button.textContent = `Save and print ${count(billPieces(S.bill), 'tag')}`;
       const summary = document.getElementById('bill-summary');
       if (summary) summary.textContent = billSummary(S.bill);
     }
@@ -1844,6 +1916,9 @@
     }
     const changed = name !== lastRoute;
     const focused = document.activeElement && document.activeElement.id;
+    // A redraw under the scan box would lose a half-typed (or half-scanned) code.
+    const typed = !changed && focused === 'scan-input'
+      ? { value: document.activeElement.value, start: document.activeElement.selectionStart, end: document.activeElement.selectionEnd } : null;
     $app.innerHTML = html;
     if (changed) { window.scrollTo(0, 0); lastRoute = name; }
     const tag = document.getElementById('tag-canvas');
@@ -1855,6 +1930,10 @@
       // Keep the box ready for the Bluetooth scanner without popping the
       // keyboard up on every screen change.
       if (focused === 'scan-input' || window.matchMedia('(pointer: fine)').matches) scan.focus();
+    }
+    if (typed && scan && typed.value) {
+      scan.value = typed.value;
+      try { scan.setSelectionRange(typed.start, typed.end); } catch (e) { /* caret only */ }
     }
     if (focused === 'inv-q') {
       const q = document.getElementById('inv-q');
