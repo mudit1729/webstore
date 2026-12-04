@@ -1491,8 +1491,6 @@
     const video = wrap.querySelector('video');
     let stream = null;
     let stopped = false;
-    let lastCode = '';
-    let lastAt = 0;
     const stop = () => {
       stopped = true;
       if (stream) stream.getTracks().forEach((t) => t.stop());
@@ -1515,17 +1513,18 @@
     const read = await reader;
     if (stopped) return;
     if (!read) { stop(); toast('This phone can\'t read tags with the camera. Use the scanner or type the code.', true); return; }
+    // One tag per opening: the first code read goes through, the frame turns
+    // green for a moment and the camera closes.
     const tick = async () => {
       if (stopped) return;
       try {
-        for (const raw of await read(video)) {
-          const code = normCode(raw);
-          const t = Date.now();
-          if (code && (code !== lastCode || t - lastAt > 2500)) {
-            lastCode = code;
-            lastAt = t;
-            wrap.querySelector('.last').textContent = onScan(code) || code;
-          }
+        const code = (await read(video)).map(normCode).find(Boolean);
+        if (code && !stopped) {
+          stopped = true;
+          wrap.querySelector('.frame').classList.add('got');
+          wrap.querySelector('.last').textContent = onScan(code) || code;
+          setTimeout(stop, 450);
+          return;
         }
       } catch (e) { /* frame not ready */ }
       setTimeout(tick, 220);
