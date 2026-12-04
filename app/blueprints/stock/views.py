@@ -40,6 +40,7 @@ from app.models.settings import Settings
 from app.models.stock import Exhibition, Sale, SupplierBill
 from app.services import stock_edits as edits
 from app.services import stock_reports as reports
+from app.services import site_stats
 from app.services import stock_service as stock
 from app.services.bill_reader import BillReadError, read_bill
 from app.services.image_service import validate_image
@@ -734,6 +735,12 @@ def api_report_exhibitions():
 @owner_api
 def api_report_customers():
     return jsonify(reports.customers())
+
+
+@stock_bp.route("/team/api/reports/website")
+@owner_api
+def api_report_website():
+    return jsonify(site_stats.website_report(request.args.get("days")))
 
 
 # ── laptop: change a piece, put a design on the website, fix a sale ─────

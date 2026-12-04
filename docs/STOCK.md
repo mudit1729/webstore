@@ -6,8 +6,8 @@ The shop's stock app lives at two addresses:
   the shop: Stock in and Sale, switched at the top of every screen. It never
   shows Master.
 - `https://www.rangoli-boutique.com/master` is **Rangoli Master**, for the
-  owner. On a phone it is the six Master tiles. On a laptop (a wide window with
-  a mouse) it moves on to `/master/dashboard`, which has the same six sections in
+  owner. On a phone it is the seven Master tiles. On a laptop (a wide window with
+  a mouse) it moves on to `/master/dashboard`, which has the same seven sections in
   the same order with more room. A dashboard opened in a narrow window goes back
   to the phone layout. `/master?phone` keeps the phone layout on a laptop (to
   pack an exhibition with a USB scanner, say).
@@ -16,7 +16,7 @@ Both open like a website, can be added to the home screen as two separate apps,
 and keep working with no signal: sales and scans are saved on the phone and sent
 when it is back online. The address after `#` is the same on phone and laptop
 (`#inventory`, `#piece-D-1001-1`, `#suppliers`, `#customers`, `#exhibitions`,
-`#stats`, `#bill-12`, `#settings`), so a link opens the same thing on either.
+`#stats`, `#bill-12`, `#website`, `#settings`), so a link opens the same thing on either.
 
 Old `/stock` links still work: every `/stock/…` address forwards (308, which
 keeps a phone's waiting sales intact) to `/team/…`, or to `/master/…` for the
@@ -30,8 +30,8 @@ screen again.
 | View | Who | What it does |
 |---|---|---|
 | **Stock in** (mehendi green) | Workers | 1. Photo of a supplier bill → Gemini reads the items. 2. Check each item: the tag name, cost, price and sizes. **MU 50%**, **MU 100%** and **MU 200%** set the selling price to the cost plus that markup, rounded up to ₹100. Every piece needs a size (Free size if it has none), because the size prints on the tag. Pick the supplier from the shop's list (the name read from the bill is picked already, and "Someone else" adds a new one). Stock in doesn't ask where the pieces go: they start on the shop's first rack, and Master's Inventory moves them. 3. Print the tags (40 × 30 mm, or 50 × 25 mm) on a Bluetooth label printer. Each piece gets a code like `D-1020-3`. Website photos are also here |
-| **Sale** (kumkum red) | Workers | Pick where the sale happens: **Home**, or an exhibition that is on now (a new show is added in Master). Scan tags (Bluetooth scanner, camera or typing), change a price, take the customer's name, phone number and payment (name and number are optional), complete the sale. The number starts at +91; NRI customers' numbers take their country code (+1, +44, +971, +65, +61). After the sale, two buttons send the bill: **on WhatsApp** or **as a text message**. The message is the bill itself: a greeting by name, the bill number and date, each piece with its size and price, the total and how it was paid, then links to the website and the shop's Instagram. There is no GST anywhere in the app. **Exchange**, next to Sale: scan a piece the customer brought back and its bill opens (or type the bill number, their number or name), tick what came back, scan what they take instead. The exchange gets its own bill number; the customer pays the difference by card, Google Pay or cash, or gets it back in cash or Google Pay, or it is an even exchange. No time limit. Pieces that come back go back into stock where the exchange happened |
-| **Master** (neel blue), at `/master` | Owner only | Today's sales, stock at cost and margin, then six tiles, two to a row: **Inventory** (search by code, name, size or supplier, filter by status and place; tap a piece to change it: name, size, price, cost, supplier, the day it came in, where it is, in stock or missing; ask for a new tag, remove one added by mistake, put its design on the website or take it off, with its photo), **Suppliers** (what each one sold, their margin; tap one for their pieces), **Customers** (spend, bills and pieces; **Their bills** and **WhatsApp**), **Exhibitions** (stall fee, pieces out and back, what is left after the fee; closing a show marks unreturned pieces missing), **Business stats** (the month's figures, below) with the **Bills** (find, fix or cancel one), and **Settings** (what the customer's bill says, racks and rooms). There is no stock count any more; the server still accepts counts already waiting on a phone |
+| **Sale** (kumkum red) | Workers | Pick where the sale happens: **Home**, or an exhibition that is on now (a new show is added in Master). Scan tags (Bluetooth scanner, camera or typing), change a price, take the customer's name, phone number and payment (name and number are optional), complete the sale. The number starts at +91; NRI customers' numbers take their country code (+1, +44, +971, +65, +61). After the sale, two buttons send the bill: **on WhatsApp** or **as a text message**. The message is the bill itself: a greeting by name, the bill number and date, each piece with its size and price, the total and how it was paid, then links to the website (`https://www.rangoli-boutique.com/?ref=bill`, so Master's Website can count who came from a bill) and the shop's Instagram. There is no GST anywhere in the app. **Exchange**, next to Sale: scan a piece the customer brought back and its bill opens (or type the bill number, their number or name), tick what came back, scan what they take instead. The exchange gets its own bill number; the customer pays the difference by card, Google Pay or cash, or gets it back in cash or Google Pay, or it is an even exchange. No time limit. Pieces that come back go back into stock where the exchange happened |
+| **Master** (neel blue), at `/master` | Owner only | Today's sales, stock at cost and margin, then seven tiles, two to a row (Settings alone on the last): **Inventory** (search by code, name, size or supplier, filter by status and place; tap a piece to change it: name, size, price, cost, supplier, the day it came in, where it is, in stock or missing; ask for a new tag, remove one added by mistake, put its design on the website or take it off, with its photo), **Suppliers** (what each one sold, their margin; tap one for their pieces), **Customers** (spend, bills and pieces; **Their bills** and **WhatsApp**), **Exhibitions** (stall fee, pieces out and back, what is left after the fee; closing a show marks unreturned pieces missing), **Business stats** (the month's figures, below) with the **Bills** (find, fix or cancel one), **Website** (who came to www.rangoli-boutique.com in the last 7, 30 or 90 days, below), and **Settings** (what the customer's bill says, racks and rooms). There is no stock count any more; the server still accepts counts already waiting on a phone |
 
 **Suppliers.** The 14 suppliers on the shop's FY 2026-27 purchase sheet
 (Apr–Oct 2026) are loaded by migration `e5f6a7b8c9d0`, with their GSTINs and
@@ -123,7 +123,7 @@ that understands TSPL (most cheap 2-inch thermal label printers do).
 
 `www.rangoli-boutique.com/master` on a laptop opens `/master/dashboard`: after
 the shop password it asks for the owner password, and it locks again after 10
-minutes without use or with the **Lock** button. Its tabs are the phone's six
+minutes without use or with the **Lock** button. Its tabs are the phone's seven
 tiles, in the same order.
 
 | Tab | What it shows |
@@ -133,6 +133,7 @@ tiles, in the same order.
 | Customers | Customers by phone number (with the country code for numbers from abroad): the name given at their latest sale, bills, pieces, spend, first and last bill. Click the number of bills to see them |
 | Exhibitions | Per show: pieces taken, sold, still out or missing, sales, stall fee and what is left after the fee. A show's name opens it (to pack pieces, scan them back or close it); **Start an exhibition** adds one |
 | Business stats | For the chosen month: profit, sales (with how many were exchanges), stock at cost at the start and end of the month, pieces unsold for 90+ days, how the profit adds up (sales − cost of what sold − stall fees − other costs), the oldest unsold pieces, suppliers and where the sales came from. Below that, **Bills**: every bill, newest first, searchable by bill number, tag code, name or phone. Open one to change the customer's name and number, how they paid, where it was sold or a piece's price, take a piece off (it goes back into stock where it was) or add one. **Cancel this bill** keeps its number, marks it cancelled, puts its pieces back into stock and takes it out of every figure. An exchange bill only lets the name and number change; a bill with a piece exchanged later can't be cancelled. After a change, send the corrected bill on WhatsApp or as a text message |
+| Website | Who came to www.rangoli-boutique.com in the last 7, 30 or 90 days (India days): visitors (a person counts once a day), WhatsApp taps, visitors from the bill message (the bill's website link ends in `?ref=bill`), designs looked at and pages opened, the first three against the same number of days before. Visitors each day as bars, with a mark under each day with WhatsApp taps and the numbers day by day. Where people came from, phone or laptop, what shoppers picked on the phone site's first screen, and the 10 most looked-at designs (click a code for its pieces in Inventory). Counted without cookies; shop phones signed in to Team aren't counted |
 | Settings | What the customer's bill says (shop name, address, phone), racks and rooms, and signing out |
 
 - Staff and rent are not in the app, so each month's **Staff and tailoring**

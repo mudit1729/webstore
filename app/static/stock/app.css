@@ -514,3 +514,43 @@ label.btn.disabled { opacity: .5; pointer-events: none; }
 details.card > summary { cursor: pointer; list-style-position: inside; }
 details.card[open] > summary { margin-bottom: 8px; }
 .kv { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+
+/* Website: who came to www.rangoli-boutique.com (Master, phone and laptop) */
+.dash-title .title-text { gap: 2px; }
+.dash-title.with-pick { align-items: center; }
+.dash-title .segmented { flex: none; min-width: 17rem; }
+/* the headline figures: five on the laptop, and on the phone "From the bill message" under the first two */
+.kpis.five { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+@media (max-width: 1100px) { .kpis.five { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 760px) { .kpis.five { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.ink-card > div.ink-wide { grid-column: 1 / -1; border-left: 0; padding-left: 0; border-top: 1px solid var(--ink-line); margin-top: 14px; padding-top: 14px; }
+/* visitors per day: one bar a day in the Master colour, a mark under a day with WhatsApp taps */
+.daychart { margin: 0; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.daychart-top { font-size: 12px; line-height: 16px; color: var(--muted); font-variant-numeric: tabular-nums; border-bottom: 1px dashed var(--line); padding-bottom: 2px; }
+.daybars { display: flex; align-items: stretch; gap: 2px; height: 120px; border-bottom: 1px solid var(--line); }
+.daybars > span, .daymarks > span { flex: 1 1 0; min-width: 0; display: flex; }
+.daybars > span { flex-direction: column; justify-content: flex-end; }
+.daybars b { display: block; background: var(--accent); border-radius: 2px 2px 0 0; }
+.daymarks { display: flex; gap: 2px; height: 6px; }
+.daymarks > span { justify-content: center; }
+.daymarks > span.on::before { content: ""; width: min(100%, 6px); height: 6px; border-radius: 3px; background: var(--fg); }
+.daybars.dense, .daymarks.dense { gap: 1px; }
+.daybars.dense b { border-radius: 1px 1px 0 0; }
+.daybars.sparse, .daymarks.sparse { gap: 8px; }
+.daychart-axis { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; line-height: 16px; color: var(--muted); }
+.wa-key { display: inline-flex; align-items: center; gap: 6px; }
+.wa-key::before { content: ""; width: 6px; height: 6px; border-radius: 3px; background: var(--fg); flex: none; }
+.daylist > summary { cursor: pointer; padding: 4px 0; width: fit-content; }
+.daylist[open] > summary { margin-bottom: 4px; }
+.dash .daybars { height: 180px; }
+/* shares: a count, its part of the whole and a thin bar */
+.shares { display: flex; flex-direction: column; gap: 12px; }
+.share { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: baseline; }
+.share > span:first-child { overflow-wrap: anywhere; }
+.share-num { font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.share-bar { grid-column: 1 / -1; height: 4px; border-radius: 2px; background: var(--tray); overflow: hidden; }
+.share-bar > span { display: block; height: 100%; border-radius: 2px; background: var(--accent); }
+/* a design's photo, small */
+.thumb { display: block; width: 40px; height: 50px; flex: none; object-fit: cover; border-radius: 6px; background: var(--tray); border: 1px solid var(--line-soft); }
+.dash td.thumb-cell { width: 1%; padding-block: 5px; }
+.dash .thumb { width: 36px; height: 45px; }

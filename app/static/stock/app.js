@@ -5,8 +5,8 @@
  *                     a Bluetooth label printer (bt-print.js).
  *   Sale              scan the tags, take payment, send the bill on WhatsApp.
  * Rangoli Master (/master), for the owner:
- *   inventory, suppliers, customers, exhibitions, the figures and settings,
- *   behind a second, owner-only password that locks again after 10 idle
+ *   inventory, suppliers, customers, exhibitions, the figures, the website's
+ *   visitors and settings, behind a second, owner-only password that locks again after 10 idle
  *   minutes. On a laptop /master moves on to the bigger dashboard.
  *
  * Plain JavaScript, no build step. The phone keeps its own copy of the stock
@@ -94,6 +94,7 @@
     people: svg('<circle cx="9" cy="8" r="3.2"/><path d="M3.5 19.5c.6-3.3 2.8-5 5.5-5s4.9 1.7 5.5 5M15.5 5.2a3 3 0 0 1 0 5.6M17.5 14.8c1.6.6 2.6 2.2 3 4.7"/>'),
     sliders: svg('<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>'),
     chart: svg('<path d="M5 20V11M12 20V5M19 20v-7M3 20h18"/>'),
+    globe: svg('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.4 2.5 3.6 5.5 3.6 9s-1.2 6.5-3.6 9c-2.4-2.5-3.6-5.5-3.6-9S9.6 5.5 12 3z"/>'),
   };
 
   // ── state ───────────────────────────────────────────────────────────
@@ -165,9 +166,11 @@
     resetOwnerViews();
   }
 
-  // Business stats, bills, suppliers and customers: never kept on the phone.
+  // Business stats, bills, suppliers, customers and the website's visitors:
+  // never kept on the phone.
   function resetOwnerViews() {
     S.stats = { month: null, data: null, error: '', editCosts: false, costsError: '', costDraft: null, q: '', bills: null, billsError: '' };
+    S.site = { days: 30, data: {}, error: '' }; // data: days → report
     S.saleFix = {};
     S.sup = { data: null, error: '' };
     S.cust = { data: null, error: '' };
@@ -472,7 +475,7 @@
     record: 'record', tags: 'record', photos: 'record',
     sale: 'sale', exchange: 'sale',
     master: 'master', inventory: 'master', exhibitions: 'master', scan: 'master', settings: 'master',
-    suppliers: 'master', customers: 'master', stats: 'master',
+    suppliers: 'master', customers: 'master', stats: 'master', website: 'master',
   };
   const LEGACY = { home: null, sell: 'sale', add: 'record', more: 'settings' };
   const isRoute = (name) => name in ROUTE_VIEW || /^(exhibition|bill)-\d+$/.test(name) || /^piece-[A-Za-z0-9-]+$/.test(name);
@@ -497,7 +500,7 @@
   }
 
   // Master on a laptop is the dashboard: same sections, more room.
-  const DASH_HASH = { inventory: 'inventory', suppliers: 'suppliers', customers: 'customers', exhibitions: 'exhibitions', stats: 'stats', settings: 'settings' };
+  const DASH_HASH = { inventory: 'inventory', suppliers: 'suppliers', customers: 'customers', exhibitions: 'exhibitions', stats: 'stats', website: 'website', settings: 'settings' };
   function laptopDashboard() {
     if (APP !== 'master' || /[?&]phone\b/.test(location.search)) return null;
     if (!matchMedia('(min-width: 1000px) and (pointer: fine)').matches) return null;
@@ -1083,8 +1086,9 @@
     </section>`;
   };
 
-  // Every bill message ends with the shop's website and Instagram.
-  const SHOP_LINKS = ['', 'See our latest pieces: https://www.rangoli-boutique.com', 'Instagram: https://www.instagram.com/rang_b2009/'];
+  // Every bill message ends with the shop's website and Instagram. ?ref=bill
+  // lets Master's Website count the people who came from a bill.
+  const SHOP_LINKS = ['', 'See our latest pieces: https://www.rangoli-boutique.com/?ref=bill', 'Instagram: https://www.instagram.com/rang_b2009/'];
 
   /**
    * The WhatsApp message: the bill itself (each piece, its size and price, the
@@ -1402,7 +1406,7 @@
       ${switcher('master')}
       <div class="lock-hero"><span class="lock-mark">${ICON.lock}</span>
         <h1 class="screen-title">Master is for the owner</h1>
-        <p class="muted">Inventory, suppliers, customers, exhibitions and business stats.</p></div>
+        <p class="muted">Inventory, suppliers, customers, exhibitions, business stats and the website's visitors.</p></div>
       ${body}
       <p class="small muted center">Master locks again after 10 minutes without use.</p>
       <p class="small center"><a href="/team">Looking for Stock in or Sale?</a></p>
@@ -1446,6 +1450,7 @@
         ${tile({ to: 'customers' }, ICON.people, 'Customers', 'Who bought what')}
         ${tile({ to: 'exhibitions' }, ICON.show, 'Exhibitions', 'Pieces out and back')}
         ${tile({ to: 'stats' }, ICON.chart, 'Business stats', 'Profit, sales and bills')}
+        ${tile({ to: 'website' }, ICON.globe, 'Website', 'Visitors, WhatsApp taps')}
         ${tile({ to: 'settings' }, ICON.sliders, 'Settings', 'Racks and bill details')}
       </nav>
       ${attention.length ? `<section class="stack tight" aria-labelledby="attn"><h2 class="section-title" id="attn">Needs attention</h2><div class="list">${attention.join('')}</div></section>` : (m ? '' : '<p class="muted small">Loading…</p>')}
@@ -2112,6 +2117,145 @@
     return `<section class="screen">${topBar('Customers', { back: 'master', sub: esc(sub) })}${body}</section>`;
   };
 
+  // ── Master: the website's visitors ────────────────────────────────────
+  // www.rangoli-boutique.com over the last 7, 30 or 90 India days. Counted on
+  // the server without cookies; shop phones signed in to Team are left out.
+  const SITE_DAYS = [7, 30, 90];
+  const SITE_FOOT = "Counted without cookies. Shop phones signed in to Team aren't counted.";
+  const num = (n) => (n || 0).toLocaleString('en-IN');
+  const isoDay = (iso, opts = { day: 'numeric', month: 'short' }) => (iso ? fmtDay(iso + 'T12:00:00+05:30', opts) : '');
+  const weekDay = (iso) => isoDay(iso, { weekday: 'short', day: 'numeric', month: 'short' });
+  const photoSrc = (u) => (/^(\/(?!\/)|https:\/\/)/.test(u || '') ? u : '');
+
+  // "+30 on the 30 days before", "−4 on …", "Same as …"
+  function versus(now, before, days) {
+    if (before == null) return '';
+    const diff = (now || 0) - before;
+    const span = `the ${days} days before`;
+    if (!diff) return `Same as ${span}`;
+    return `${diff > 0 ? '+' : '−'}${num(Math.abs(diff))} on ${span}`;
+  }
+  const perVisitor = (n, visitors) => (visitors ? `${(n / visitors).toFixed(1).replace(/\.0$/, '')} per visitor` : '');
+
+  let siteSeq = 0;
+  async function loadSite(quiet) {
+    const st = S.site;
+    const days = st.days;
+    const seq = ++siteSeq;
+    try {
+      st.data[days] = await api('/team/api/reports/website?days=' + days, { background: !!quiet });
+      if (seq === siteSeq) st.error = '';
+    } catch (e) {
+      if (seq === siteSeq && e.status !== 403) st.error = e.message;
+    }
+    if (seq === siteSeq && route() === 'website' && !busyTyping()) render();
+  }
+
+  // Visitors per day as thin bars, oldest on the left; a mark under each day
+  // with WhatsApp taps. The day-by-day list below is the same in words.
+  function siteChart(r) {
+    const rows = r.by_day || [];
+    const top = rows.reduce((m, d) => Math.max(m, d.visitors || 0), 0);
+    const dense = rows.length > 45 ? ' dense' : rows.length <= 14 ? ' sparse' : '';
+    const busiest = rows.reduce((b, d) => ((d.visitors || 0) > (b ? b.visitors : 0) ? d : b), null);
+    const tapDays = rows.filter((d) => d.whatsapp > 0).length;
+    const dayLine = (d) => `${weekDay(d.day)}: ${count(d.visitors, 'visitor')}${d.whatsapp ? `, ${count(d.whatsapp, 'WhatsApp tap')}` : ''}`;
+    const summary = [
+      busiest ? `Busiest day ${weekDay(busiest.day)}, ${count(busiest.visitors, 'visitor')}.` : '',
+      tapDays ? `WhatsApp taps on ${count(tapDays, 'day')}.` : 'No WhatsApp taps.',
+    ].filter(Boolean).join(' ');
+    const bars = rows.map((d) => {
+      const h = top && d.visitors ? `max(2px, ${(d.visitors * 100 / top).toFixed(1)}%)` : '0';
+      return `<span title="${esc(dayLine(d))}"><b style="height:${h}"></b></span>`;
+    }).join('');
+    const marks = rows.map((d) => `<span${d.whatsapp ? ' class="on"' : ''}></span>`).join('');
+    const list = rows.slice().reverse().map((d) => `<div class="spread small"><span>${esc(weekDay(d.day))}</span>
+      <span class="num">${esc(count(d.visitors, 'visitor'))}${d.whatsapp ? ` · ${esc(count(d.whatsapp, 'WhatsApp tap'))}` : ''}</span></div>`).join('');
+    return `<section class="card stack tight" aria-labelledby="w-days"><h2 class="section-title" id="w-days">Visitors each day</h2>
+      <figure class="daychart">
+        <div role="img" aria-label="${esc(`Visitors each day, ${dateRange({ start: r.first_day, end: r.last_day })}. ${summary}`)}">
+          <div class="daychart-top" aria-hidden="true">${esc(count(top, 'visitor'))}</div>
+          <div class="daybars${dense}">${bars}</div>
+          <div class="daymarks${dense}" aria-hidden="true">${marks}</div>
+        </div>
+        <div class="daychart-axis" aria-hidden="true"><span>${esc(isoDay(r.first_day))}</span><span>${esc(isoDay(r.last_day))}</span></div>
+      </figure>
+      <p class="small muted"><span class="wa-key">a day with WhatsApp taps</span> · ${esc(summary)}</p>
+      <details class="daylist" data-keep="siteList"${S.ui.siteList ? ' open' : ''}><summary class="small muted">Day by day</summary>
+        <div class="rows">${list}</div></details>
+    </section>`;
+  }
+
+  function siteShares(list, key) {
+    const sum = list.reduce((t, x) => t + (x[key] || 0), 0);
+    return `<div class="shares">${list.map((x) => {
+      const n = x[key] || 0;
+      const part = sum ? (n * 100) / sum : 0;
+      const pct = n && part < 1 ? '<1%' : `${Math.round(part)}%`;
+      return `<div class="share"><span>${esc(x.label)}</span><span class="share-num">${num(n)} <span class="small muted">${pct}</span></span>
+        <span class="share-bar" aria-hidden="true"><span style="width:${part.toFixed(1)}%"></span></span></div>`;
+    }).join('')}</div>`;
+  }
+
+  const siteThumb = (d) => (photoSrc(d.img)
+    ? `<img class="thumb" src="${esc(photoSrc(d.img))}" alt="" loading="lazy" decoding="async">`
+    : '<span class="thumb" aria-hidden="true"></span>');
+
+  SCREENS.website = () => {
+    const st = S.site;
+    const r = st.data[st.days];
+    const chooser = `<div class="segmented" role="group" aria-label="Days to show">${SITE_DAYS.map((n) => `<button type="button" data-act="siteDays" data-days="${n}" aria-pressed="${n === st.days}">${n} days</button>`).join('')}</div>`;
+    const foot = `<p class="small muted">${esc(SITE_FOOT)}</p>`;
+    if (!r) {
+      return `<section class="screen">${topBar('Website', { back: 'master', sub: 'www.rangoli-boutique.com' })}${chooser}
+        ${st.error ? alertBox('bad', 'Could not load the visitors', st.error) : '<p class="muted small">Loading…</p>'}</section>`;
+    }
+    const top = topBar('Website', { back: 'master', sub: esc(dateRange({ start: r.first_day, end: r.last_day })) });
+    if (!r.visitors) {
+      return `<section class="screen">${top}${chooser}
+        ${alertBox('', 'No visitors counted in these days yet', 'Visits to www.rangoli-boutique.com show here as they come in.')}${foot}</section>`;
+    }
+    const prev = r.previous || {};
+    const glance = `<section class="ink-card" aria-label="These ${r.days} days at a glance">
+        <div><span class="eyebrow">Visitors</span><span class="big">${num(r.visitors)}</span><span class="small">${esc(versus(r.visitors, prev.visitors, r.days))}</span></div>
+        <div><span class="eyebrow">WhatsApp taps</span><span class="big">${num(r.whatsapp)}</span><span class="small">${esc(versus(r.whatsapp, prev.whatsapp, r.days))}</span></div>
+        ${typeof r.from_bill === 'number' ? `<div class="ink-wide"><span class="eyebrow">From the bill message</span><span class="big">${num(r.from_bill)}</span>
+          <span class="small">opened the website link in a bill</span><span class="small">${esc(versus(r.from_bill, prev.from_bill, r.days))}</span></div>` : ''}
+      </section>
+      <section class="card stats" aria-label="What they looked at">
+        <div><span class="section-title">Designs looked at</span><span class="mid">${num(r.designs_seen)}</span><span class="small muted">${esc(perVisitor(r.designs_seen, r.visitors))}</span></div>
+        <div><span class="section-title">Pages opened</span><span class="mid">${num(r.views)}</span><span class="small muted">${esc(perVisitor(r.views, r.visitors))}</span></div>
+      </section>`;
+    const part = (id, title, list, key, after = '') => (list && list.length
+      ? `<section class="stack tight" aria-labelledby="${id}"><h2 class="section-title" id="${id}">${title}</h2>
+          <div class="card">${siteShares(list, key)}</div>${after}</section>` : '');
+    const designs = (r.designs || []).length ? `<section class="stack tight" aria-labelledby="w-designs"><h2 class="section-title" id="w-designs">Most looked-at designs</h2>
+        <div class="list">${r.designs.map((d) => `<button type="button" class="item item-btn" data-act="invSearch" data-q="${esc(d.dress_id)}">${siteThumb(d)}
+            <span class="what"><span><span class="code">${esc(d.dress_id)}</span> ${esc(d.title)}</span>
+              <span class="small muted">${d.whatsapp ? esc(count(d.whatsapp, 'WhatsApp tap')) : 'No WhatsApp taps'}</span></span>
+            <span class="num-col"><span class="price">${num(d.seen)}</span><span class="small muted">seen</span></span>${ICON.chevron}</button>`).join('')}</div>
+        <p class="small muted">Open a design to see its pieces.</p></section>` : '';
+    return `<section class="screen">${top}${chooser}${glance}
+      ${siteChart(r)}
+      ${part('w-from', 'Where people came from', r.sources, 'visitors')}
+      ${part('w-dev', 'Phone or laptop', r.devices, 'visitors')}
+      ${part('w-picks', 'What shoppers picked first', r.picks, 'count', '<p class="small muted">On the first screen of the website on a phone.</p>')}
+      ${designs}
+      ${foot}
+    </section>`;
+  };
+
+  // A design's photo that no longer loads (taken off the website, say) leaves an empty frame.
+  document.addEventListener('error', (e) => {
+    const img = e.target;
+    if (img && img.tagName === 'IMG' && img.classList.contains('thumb')) {
+      const blank = document.createElement('span');
+      blank.className = 'thumb';
+      blank.setAttribute('aria-hidden', 'true');
+      img.replaceWith(blank);
+    }
+  }, true);
+
   // ── Master: exhibitions ───────────────────────────────────────────────
   SCREENS.exhibitions = () => {
     const list = S.exList.length ? S.exList : S.exhibitions;
@@ -2697,6 +2841,15 @@
     invSearch: (d) => { S.inv.status = ''; S.inv.q = d.q; S.inv.place = ''; S.inv.data = null; go('inventory'); },
     custBills: (d) => { S.stats.q = d.q; S.stats.bills = null; S.ui.toBills = true; go('stats'); },
     statsCosts: (d) => { S.stats.editCosts = d.on === '1'; S.stats.costsError = ''; S.stats.costDraft = null; render(); },
+    siteDays: (d) => {
+      const days = parseInt(d.days, 10);
+      // Tapping the chosen one again tries again after a failed load.
+      if (!SITE_DAYS.includes(days) || (days === S.site.days && S.site.data[days])) return;
+      S.site.days = days;
+      S.site.error = '';
+      render();
+      loadSite();
+    },
     billMoreAdd: (d) => {
       const cur = S.saleFix[d.id];
       if (!cur) return;
@@ -3002,6 +3155,8 @@
       loadSuppliers();
     } else if (name === 'customers') {
       loadCustomers();
+    } else if (name === 'website') {
+      loadSite(!!S.site.data[S.site.days]);
     } else if (name === 'master') {
       syncNow({ home: false });
       api('/team/api/master').then((d) => { S.master = d; if (route() === 'master' && !busyTyping()) render(); }).catch(() => {});

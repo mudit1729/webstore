@@ -10,6 +10,7 @@ from app.services.product_service import (
     KINDS, OTHER_KIND, get_published_products, get_product_by_dress_id, product_kind,
 )
 from app.models.settings import Settings
+from app.services import site_stats
 from app.extensions import db
 from app.models.image import Image
 
@@ -85,6 +86,7 @@ def phone_catalog(usd_rate, whatsapp_number) -> dict:
 def catalog():
     """Catalog page — newest first, no filters for now."""
     page = request.args.get("page", 1, type=int)
+    site_stats.record_page()
 
     pagination = get_published_products(
         sort="newest",
@@ -114,6 +116,7 @@ def product_detail(dress_id):
 
     if not product or product.status not in ("PUBLISHED", "SOLD_OUT"):
         abort(404)
+    site_stats.record_page(product.dress_id)
 
     usd_rate = Settings.get_usd_rate()
     whatsapp_number = Settings.get_whatsapp_number()
@@ -136,6 +139,14 @@ def product_detail(dress_id):
         whatsapp_link=whatsapp_link,
         page_url=page_url,
     )
+
+
+@public_bp.route("/e", methods=["POST"])
+def site_event():
+    """A tap on the website (js/track.js) for Master's Website stats. Always
+    204, so a page learns nothing from it."""
+    site_stats.record_event(request.get_data(cache=False)[:2048])
+    return "", 204
 
 
 @public_bp.route("/img/<int:image_id>")

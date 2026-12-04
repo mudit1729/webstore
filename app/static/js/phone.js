@@ -84,7 +84,7 @@
 
   function askView() {
     var choices = D.kinds.map(function (k) {
-      return '<li><button class="ph-choice" data-kind="' + esc(k.key) + '">'
+      return '<li><button class="ph-choice" data-kind="' + esc(k.key) + '" data-track="pick" data-x="' + esc(k.key) + '">'
         + '<span class="ph-choice-img">' + (k.img ? '<img src="' + esc(k.img) + '" alt="" decoding="async">' : '') + '</span>'
         + '<span class="ph-choice-text"><span class="ph-choice-name">' + esc(k.label) + '</span>'
         + '<span class="ph-choice-count">' + pieces(k.count) + '</span></span>' + ICON.next + '</button></li>';
@@ -94,10 +94,10 @@
       + '<span class="ph-brand-sub">Curated by Poonam Jain</span></header>'
       + '<h1 class="ph-q">What would you like to see?</h1>'
       + (D.kinds.length > 1 ? '<ul class="ph-choices">' + choices + '</ul>' : '')
-      + '<button class="ph-all" data-kind="all">Show me everything <span>' + pieces(D.items.length) + '</span></button>'
+      + '<button class="ph-all" data-kind="all" data-track="pick" data-x="all">Show me everything <span>' + pieces(D.items.length) + '</span></button>'
       + '<footer class="ph-foot">'
-      + '<a href="' + esc(D.instagram) + '" target="_blank" rel="noopener">Instagram</a>'
-      + '<a href="' + esc(D.whatsapp) + '" target="_blank" rel="noopener">WhatsApp us</a>'
+      + '<a href="' + esc(D.instagram) + '" target="_blank" rel="noopener" data-track="insta">Instagram</a>'
+      + '<a href="' + esc(D.whatsapp) + '" target="_blank" rel="noopener" data-track="whatsapp">WhatsApp us</a>'
       + '<button class="ph-link" data-act="full">Full page</button>'
       + '</footer></div>';
   }
@@ -112,7 +112,7 @@
       + '<button class="ph-icon" data-act="ask" aria-label="Back to the choices">' + ICON.back + '</button>'
       + '<div class="ph-bar-title"><strong>' + esc(kind.label) + '</strong>'
       + '<span class="ph-count" aria-live="polite">' + (view === 'cards' ? '' : pieces(list.length)) + '</span></div>'
-      + '<button class="ph-icon" data-act="' + other + '" aria-label="' + (other === 'grid' ? 'Show as a grid' : 'Show one at a time') + '">'
+      + '<button class="ph-icon" data-act="' + other + '"' + (other === 'grid' ? ' data-track="grid"' : '') + ' aria-label="' + (other === 'grid' ? 'Show as a grid' : 'Show one at a time') + '">'
       + ICON[other] + '</button></header>'
       + (D.kinds.length > 1 ? '<nav class="ph-chips" aria-label="Kinds">' + chips + '</nav>' : '');
   }
@@ -127,7 +127,7 @@
         + '<div class="ph-line"><h2 class="ph-title">' + esc(item.title) + '</h2><span class="ph-id">' + esc(item.id) + '</span></div>'
         + '<p class="ph-price">' + esc(item.price) + (item.usd ? ' <span>~$' + esc(item.usd) + '</span>' : '') + '</p>'
         + sizes
-        + '<div class="ph-actions"><a class="ph-wa" href="' + esc(item.wa) + '" target="_blank" rel="noopener">' + ICON.wa + 'Ask on WhatsApp</a>'
+        + '<div class="ph-actions"><a class="ph-wa" href="' + esc(item.wa) + '" target="_blank" rel="noopener" data-track="whatsapp" data-d="' + esc(item.id) + '">' + ICON.wa + 'Ask on WhatsApp</a>'
         + '<a class="ph-more" href="' + esc(item.url) + '">Details</a></div>'
         + '</div></article>';
     }).join('');
@@ -150,6 +150,12 @@
 
   // ── swiping ───────────────────────────────────────────────────────────
   var saveTimer = 0;
+  var cardsSeen = {}; // each design is reported once per page load
+  function seeCard(item) {
+    if (cardsSeen[item.id] || !window.rbTrack) return;
+    cardsSeen[item.id] = true;
+    window.rbTrack('card', item.id);
+  }
   function watchTrack(list) {
     var track = root.querySelector('.ph-track');
     var count = root.querySelector('.ph-count');
@@ -166,6 +172,7 @@
     }
     function show(n) {
       count.textContent = (n + 1) + ' of ' + list.length;
+      seeCard(list[n]);
       // load the photo either side before it slides in
       [n - 1, n + 1].forEach(function (m) {
         var img = cards[m] && cards[m].querySelector('img[loading="lazy"]');
