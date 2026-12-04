@@ -311,8 +311,8 @@
       if (current !== 'customers') return;
       const walkIn = data.no_number.bills ? ` · ${count(data.no_number.bills, 'bill')} without a number, ${inr(data.no_number.sales_paise)}` : '';
       const body = data.customers.length ? `<div class="table-wrap panel flush"><table>
-        <thead><tr><th scope="col">WhatsApp</th><th scope="col" class="r">Bills</th><th scope="col" class="r">Pieces</th><th scope="col" class="r">Spent</th><th scope="col">First bill</th><th scope="col">Last bill</th></tr></thead>
-        <tbody>${data.customers.map((c) => `<tr><td><a href="https://wa.me/${esc(c.wa)}" target="_blank" rel="noopener" class="num">${esc(c.phone)}</a></td>
+        <thead><tr><th scope="col">Name</th><th scope="col">WhatsApp</th><th scope="col" class="r">Bills</th><th scope="col" class="r">Pieces</th><th scope="col" class="r">Spent</th><th scope="col">First bill</th><th scope="col">Last bill</th></tr></thead>
+        <tbody>${data.customers.map((c) => `<tr><td>${c.name ? esc(c.name) : '<span class="muted">No name</span>'}</td><td><a href="https://wa.me/${esc(c.wa)}" target="_blank" rel="noopener" class="num">${esc(c.phone)}</a></td>
           <td class="r">${num(c.bills)}</td><td class="r">${num(c.pieces)}</td><td class="r">${inr(c.spent_paise)}</td>
           <td>${esc(dayYear(c.first))}</td><td>${esc(dayYear(c.last))}</td></tr>`).join('')}</tbody></table></div>
         ${data.total > data.limit ? note(`The ${num(data.limit)} who spent the most.`) : ''}`

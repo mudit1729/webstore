@@ -527,6 +527,17 @@ def customers() -> dict:
         .filter(Sale.customer_phone == "")
         .one()
     )
+    # The name given at each number's latest sale that had one.
+    names = {}
+    phones = [row[0] for row in rows]
+    if phones:
+        for phone, name in (
+            db.session.query(Sale.customer_phone, Sale.customer_name)
+            .filter(Sale.customer_phone.in_(phones), Sale.customer_name != "")
+            .order_by(Sale.sold_at, Sale.id)
+            .all()
+        ):
+            names[phone] = name
     return {
         "total": known or 0,
         "limit": CUSTOMER_LIMIT,
@@ -534,6 +545,7 @@ def customers() -> dict:
         "customers": [
             {
                 "phone": format_phone(phone),
+                "name": names.get(phone, ""),
                 "wa": phone,
                 "bills": bills,
                 "pieces": pieces.get(phone, 0),

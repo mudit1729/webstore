@@ -47,7 +47,7 @@ td.num, th.num { text-align: right; white-space: nowrap; }
     </header>
     <section class="meta">
       <div><span class="label">Paid by</span><span>{{ payments.get(sale.payment, sale.payment) }}</span></div>
-      {% if sale.customer_phone %}<div><span class="label">Customer</span><span>+{{ sale.customer_phone[:-10] }} {{ sale.customer_phone[-10:-5] }} {{ sale.customer_phone[-5:] }}</span></div>{% endif %}
+      {% if sale.customer_name or sale.customer_phone %}<div><span class="label">Customer</span><span>{{ sale.customer_name }}{% if sale.customer_name and sale.customer_phone %}<br>{% endif %}{% if sale.customer_phone %}+{{ sale.customer_phone[:-10] }} {{ sale.customer_phone[-10:-5] }} {{ sale.customer_phone[-5:] }}{% endif %}</span></div>{% endif %}
       <div><span class="label">Pieces</span><span>{{ sale.items|length }}</span></div>
     </section>
     <div class="table-wrap">

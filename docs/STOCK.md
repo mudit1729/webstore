@@ -10,7 +10,7 @@ The app has three views, switched at the top of every screen:
 | View | Who | What it does |
 |---|---|---|
 | **Stock in** (mehendi green) | Workers | 1. Photo of a supplier bill → Gemini reads the items. 2. Check each item: the tag name, cost, price and sizes. **MU 50%**, **MU 100%** and **MU 200%** set the selling price to the cost plus that markup, rounded up to ₹100. Every piece needs a size (Free size if it has none), because the size prints on the tag. Pick the supplier from the shop's list (the name read from the bill is picked already, and "Someone else" adds a new one). Stock in doesn't ask where the pieces go: they start on the shop's first rack, and a stock count moves them. 3. Print the tags (40 × 30 mm, or 50 × 25 mm) on a Bluetooth label printer, or send them to the shop laptop. Each piece gets a code like `D-1020-3`. Website photos are also here |
-| **Sale** (kumkum red) | Workers | Scan tags (Bluetooth scanner, camera or typing), change a price, take the WhatsApp number and payment, complete the sale. The customer gets a GST bill link on WhatsApp |
+| **Sale** (kumkum red) | Workers | Scan tags (Bluetooth scanner, camera or typing), change a price, take the customer's name, WhatsApp number and payment (name and number are optional), complete the sale. The WhatsApp message is the bill itself: a greeting by name, the bill number and date, each piece with its size and price, the total with its GST and how it was paid, then the link to the full GST bill |
 | **Master** (neel blue) | Owner only | Today's sales, stock at cost and margin; inventory search; exhibitions (stall fee, pieces out and back, what is left after the fee; closing a show marks unreturned pieces missing); count stock (pieces not found on a rack are marked missing, pieces found there move there; pieces that reached the rack after the count began are left alone); profit and GST on the laptop dashboard; shop settings (name, address, GSTIN, racks and rooms) |
 
 **Suppliers.** The 14 suppliers on the shop's FY 2026-27 purchase sheet
@@ -120,7 +120,7 @@ works on a phone.
 | Pieces | Every piece, searchable by code, name, supplier or size, filtered by status and place |
 | Suppliers | Per supplier: bills, pieces bought and sold, what was paid and the margin on what sold |
 | Exhibitions | Per show: pieces taken, sold, still out or missing, sales, stall fee and what is left after the fee |
-| Customers | Customers by WhatsApp number: bills, pieces, spend, first and last bill |
+| Customers | Customers by WhatsApp number: the name given at their latest sale, bills, pieces, spend, first and last bill |
 
 - Staff and rent are not in the app, so each month's **Staff and tailoring**
   and **Rent, electricity, other** are typed in on the Overview. Until both
@@ -141,7 +141,8 @@ works on a phone.
 
 - `stock_pieces`: one row per physical piece, with its code, size, cost
   before GST, price with GST, status (`IN_STOCK`, `SOLD`, `MISSING`) and place.
-- `stock_sales` and `stock_sale_items`: each sale with its bill number
+- `stock_sales` and `stock_sale_items`: each sale with the customer's name and
+  WhatsApp number (both may be empty), its bill number
   (`RB/26-27/0001`, numbered per financial year) and the GST on each piece:
   5% when the piece is ₹2,500 or less before GST, 18% above.
 - `stock_moves`: every change of place or status.

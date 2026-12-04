@@ -343,6 +343,32 @@ def test_bill_numbers_count_up(ctx):
     assert numbers[1] == numbers[0] + 1
 
 
+
+def test_sale_keeps_the_customer_name(app, ctx):
+    from app.services import stock_reports as reports
+
+    codes = make_bill()["codes"]
+    named = stock.apply_op(op("sale", payment="CASH", customer_phone="9876543210",
+                              customer_name="  Priya \n  Sharma ", items=[{"code": codes[0]}]))
+    assert named["ok"], named
+    assert named["sale"]["customer_name"] == "Priya Sharma"
+    assert Sale.query.filter_by(bill_no=named["sale"]["bill_no"]).one().customer_name == "Priya Sharma"
+
+    page = app.test_client().get("/bill/" + named["sale"]["bill_url"].rsplit("/", 1)[1])
+    assert "Priya Sharma" in page.text and "98765 43210" in page.text
+
+    # An older phone that sends no name, and a name far too long
+    unnamed = stock.apply_op(op("sale", payment="CARD", customer_phone="9876543210", items=[{"code": codes[1]}]))
+    assert unnamed["ok"] and unnamed["sale"]["customer_name"] == ""
+    long = stock.apply_op(op("sale", payment="CARD", customer_name="A" * 200, items=[{"code": codes[2]}]))
+    assert long["ok"] and long["sale"]["customer_name"] == "A" * 80
+
+    sold = {i["code"]: i["customer_name"] for i in stock.home_stats()["sold_today"]}
+    assert sold[codes[0]] == "Priya Sharma" and sold[codes[1]] == ""
+    # The number's latest sale had no name, so the list keeps the last name given
+    row = next(c for c in reports.customers()["customers"] if c["wa"] == "919876543210")
+    assert row["name"] == "Priya Sharma"
+
 # ── moves, exhibitions, counts ─────────────────────────────────────────
 def test_exhibition_out_sell_back_and_close(ctx):
     codes = make_bill()["codes"]

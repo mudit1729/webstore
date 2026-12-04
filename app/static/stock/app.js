@@ -94,7 +94,7 @@
   };
 
   // ── state ───────────────────────────────────────────────────────────
-  const freshSell = () => ({ items: [], phone: '', payment: 'CARD', where: null, done: null });
+  const freshSell = () => ({ items: [], name: '', phone: '', payment: 'CARD', where: null, done: null });
   const S = {
     pieces: store.get('pieces', {}),        // code → piece (c, d, t, s, p, st, l, tag); no cost
     locations: store.get('locations', []),
@@ -912,11 +912,11 @@
     t.pending.forEach((op) => op.items.forEach((i) => {
       const p = S.pieces[i.code] || {};
       sold.push(`<div class="item"><span class="what"><span><span class="code">${esc(i.code)}</span> ${esc(p.t || '')}</span>
-        <span class="small muted">${esc({ CARD: 'Card', UPI: 'Google Pay', CASH: 'Cash' }[op.payment])} · waiting to send</span></span>
+        <span class="small muted">${op.customer_name ? `${esc(op.customer_name)} · ` : ''}${esc({ CARD: 'Card', UPI: 'Google Pay', CASH: 'Cash' }[op.payment])} · waiting to send</span></span>
         <span class="price">${inr(i.price_paise)}</span></div>`);
     }));
     ((t.home && t.home.sold_today) || []).forEach((i) => sold.push(`<div class="item"><span class="what">
-      <span><span class="code">${esc(i.code)}</span> ${esc(i.title)}</span><span class="small muted">${esc(i.payment_label)} · ${esc(i.bill_no)}</span></span>
+      <span><span class="code">${esc(i.code)}</span> ${esc(i.title)}</span><span class="small muted">${i.customer_name ? `${esc(i.customer_name)} · ` : ''}${esc(i.payment_label)} · ${esc(i.bill_no)}</span></span>
       <span class="price">${inr(i.price_paise)}</span></div>`));
     return `<section class="stack tight" aria-labelledby="today-h">
       <h2 class="section-title" id="today-h">Today · ${count(t.bills, 'bill')} · ${inr(t.paise)}</h2>
@@ -956,6 +956,9 @@
         ${items ? `<div class="cart">${items}</div>` : `<div class="empty-cart"><p>Scan the tag on each piece the customer is buying.</p>
           <p class="small muted">The Bluetooth scanner works on any screen. Or tap the camera.</p></div>`}
       </section>
+      <label class="field"><span>Customer's name</span>
+        <input type="text" autocomplete="off" autocapitalize="words" spellcheck="false" enterkeyhint="next" maxlength="80"
+          placeholder="Optional" value="${esc(sale.name || '')}" data-bind="sell.name"></label>
       <label class="field"><span>Customer's WhatsApp number</span>
         <span class="prefixed"><span aria-hidden="true">+91</span><input type="tel" inputmode="tel" autocomplete="off" placeholder="10-digit mobile number" value="${esc(sale.phone)}" data-bind="sell.phone"></span></label>
       <div class="stack tight"><span class="field-label">Paid by</span><div class="segmented" role="group" aria-label="Paid by">
@@ -970,6 +973,33 @@
     </section>`;
   };
 
+  /**
+   * The WhatsApp message: the bill itself (each piece, its size and price, the
+   * total with its GST, how it was paid), then the link to the full GST bill.
+   * WhatsApp shows *text* in bold.
+   */
+  function billMessage(sale) {
+    const shop = (S.shop && S.shop.name) || 'Rangoli Boutique';
+    const first = String(sale.customer_name || '').split(' ')[0];
+    const day = sale.at ? fmtDay(sale.at, { day: 'numeric', month: 'short', year: 'numeric' }) : '';
+    const pieces = (sale.items || []).map((i, n) => {
+      const size = !i.size ? '' : /^free/i.test(i.size) ? ' · Free size' : ` · ${i.size}`;
+      return `${n + 1}. ${i.title || i.code}${size} · ${inr(i.price_paise)}`;
+    });
+    return [
+      `${first ? `Hi ${first}, thank you` : 'Thank you'} for shopping at ${shop}!`,
+      '',
+      `*Bill ${sale.bill_no}*${day ? ` · ${day}` : ''}`,
+      '',
+      ...pieces,
+      '',
+      `*Total ${inr(sale.total_paise)}*${sale.gst_paise ? ` (includes GST ${inr(sale.gst_paise)})` : ''}`,
+      `Paid by ${sale.payment_label}`,
+      '',
+      `Full GST bill: ${sale.bill_url}`,
+    ].join('\n');
+  }
+
   function saleDone(done) {
     const saved = S.sales[done.ref];
     const pending = S.outbox.some((op) => op.ref === done.ref);
@@ -978,13 +1008,12 @@
     if (refused) {
       bill = alertBox('bad', 'The sale was not saved', saved.failed);
     } else if (saved && saved.customer_phone) {
-      const msg = `Thank you for shopping at ${(S.shop && S.shop.name) || 'Rangoli Boutique'}! Your bill ${saved.bill_no} for ${inr(saved.total_paise)}: ${saved.bill_url}`;
-      const wa = `https://wa.me/${digits(saved.customer_phone)}?text=${encodeURIComponent(msg)}`;
-      bill = `<p>Bill <strong>${esc(saved.bill_no)}</strong>, paid by ${esc(saved.payment_label)}.</p>
+      const wa = `https://wa.me/${digits(saved.customer_phone)}?text=${encodeURIComponent(billMessage(saved))}`;
+      bill = `<p>Bill <strong>${esc(saved.bill_no)}</strong>${saved.customer_name ? ` for ${esc(saved.customer_name)}` : ''}, paid by ${esc(saved.payment_label)}.</p>
         <a class="btn btn-primary btn-block btn-big" href="${esc(wa)}" target="_blank" rel="noopener">Send the bill on WhatsApp</a>
-        <p class="small muted">Opens WhatsApp with the bill link ready to send. <a href="${esc(saved.bill_url)}" target="_blank" rel="noopener">See the bill</a></p>`;
+        <p class="small muted">Opens WhatsApp with the bill and its link ready to send. <a href="${esc(saved.bill_url)}" target="_blank" rel="noopener">See the bill</a></p>`;
     } else if (saved) {
-      bill = `<p>Bill <strong>${esc(saved.bill_no)}</strong>, paid by ${esc(saved.payment_label)}. No WhatsApp number was given.</p>
+      bill = `<p>Bill <strong>${esc(saved.bill_no)}</strong>${saved.customer_name ? ` for ${esc(saved.customer_name)}` : ''}, paid by ${esc(saved.payment_label)}. No WhatsApp number was given.</p>
         <p class="small muted"><a href="${esc(saved.bill_url)}" target="_blank" rel="noopener">See the bill</a></p>`;
     } else {
       bill = `<p class="muted">${pending && !S.online ? 'Saved on this phone. The bill number and WhatsApp bill come as soon as the phone is back online.' : 'Sending…'}</p>`;
@@ -1593,6 +1622,7 @@
       const op = {
         ref: newRef(), kind: 'sale', at: nowIso(), location_id: sale.where,
         items: sale.items.map((i) => ({ code: i.code, price_paise: i.price })),
+        customer_name: String(sale.name || '').replace(/\s+/g, ' ').trim().slice(0, 80),
         customer_phone: phone, payment: sale.payment,
       };
       const total = saleTotals(sale.items).total;

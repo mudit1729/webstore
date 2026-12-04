@@ -150,6 +150,11 @@ def size_key(size: str):
     return (SIZE_ORDER.index(upper) if upper in SIZE_ORDER else len(SIZE_ORDER), upper)
 
 
+def clean_name(value) -> str:
+    """A customer's name as typed, on one line, at most 80 characters."""
+    return " ".join(str(value or "").split())[:80].strip()
+
+
 def clean_phone(value: str) -> str:
     digits = re.sub(r"\D", "", str(value) if value else "")
     if len(digits) == 10:
@@ -661,6 +666,7 @@ def _apply_sale(op: dict, ref: str, at: datetime) -> dict:
     if payment not in PAYMENTS:
         raise StockError("Choose how the customer paid.")
     phone = clean_phone(op.get("customer_phone", ""))
+    name = clean_name(op.get("customer_name"))
     items = op.get("items") or []
     pieces = _pieces_by_code([item.get("code") for item in items], lock=True)
     prices = {str(item.get("code") or "").strip().upper(): item.get("price_paise") for item in items}
@@ -685,6 +691,7 @@ def _apply_sale(op: dict, ref: str, at: datetime) -> dict:
         client_ref=ref,
         sold_at=at,
         customer_phone=phone,
+        customer_name=name,
         payment=payment,
         total_paise=0,
         taxable_paise=0,
@@ -917,6 +924,7 @@ def sale_dict(sale: Sale) -> dict:
         "payment": sale.payment,
         "payment_label": PAYMENTS.get(sale.payment, sale.payment),
         "customer_phone": sale.customer_phone,
+        "customer_name": sale.customer_name,
         "total_paise": sale.total_paise,
         "gst_paise": sale.gst_paise,
         "bill_url": f"{base}/bill/{sale.view_token}",
@@ -1145,6 +1153,7 @@ def home_stats(owner: bool = True) -> dict:
             "price_paise": item.price_paise,
             "payment_label": PAYMENTS.get(sale.payment, sale.payment),
             "bill_no": sale.bill_no,
+            "customer_name": sale.customer_name,
         }
         for sale in sales
         for item in sale.items

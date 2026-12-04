@@ -84,6 +84,7 @@ class Sale(db.Model):
     client_ref = db.Column(db.String(40), nullable=False, unique=True)
     sold_at = db.Column(db.DateTime(timezone=True), nullable=False, default=_now, index=True)
     customer_phone = db.Column(db.String(15), nullable=False, default="")
+    customer_name = db.Column(db.String(80), nullable=False, default="", server_default="")
     payment = db.Column(db.String(10), nullable=False)  # CARD, UPI, CASH
     total_paise = db.Column(db.Integer, nullable=False)
     taxable_paise = db.Column(db.Integer, nullable=False)
