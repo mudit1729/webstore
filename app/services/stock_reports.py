@@ -232,7 +232,7 @@ def month_report(month: str | None = None) -> dict:
         raise StockError("That month has not started yet.")
     is_current = now < end
     upto = min(end, now)
-    in_month = (Sale.sold_at >= start, Sale.sold_at < end)
+    in_month = (Sale.sold_at >= start, Sale.sold_at < end, Sale.cancelled_at.is_(None))
 
     # Sales, split by GST rate
     by_rate = {}
@@ -272,7 +272,7 @@ def month_report(month: str | None = None) -> dict:
             Sale.exhibition_id,
             SIGNED_PIECES,
             func.coalesce(func.sum(SaleItem.price_paise), 0),
-            func.coalesce(func.sum(SaleItem.taxable_paise - SaleItem.cost_paise), 0),
+            func.coalesce(func.sum(SaleItem.price_paise - SaleItem.cost_paise), 0),
         )
         .join(SaleItem, SaleItem.sale_id == Sale.id)
         .filter(*in_month)
@@ -312,7 +312,7 @@ def month_report(month: str | None = None) -> dict:
 
     # Profit
     costs = month_costs(year, mon)
-    margin = sales - gst - cost
+    margin = sales - cost
     profit = margin - stall_fees - sum(v or 0 for v in costs.values())
 
     # Stock at the start of the month and at its end (or now)
@@ -404,15 +404,16 @@ def supplier_table() -> list[dict]:
     ):
         status[supplier_id][piece_status] = pieces
     sold = {
-        supplier_id: (int(price), int(taxable), int(cost))
-        for supplier_id, price, taxable, cost in (
+        supplier_id: (int(price), int(cost))
+        for supplier_id, price, cost in (
             db.session.query(
                 SupplierBill.supplier_id,
                 func.coalesce(func.sum(SaleItem.price_paise), 0),
-                func.coalesce(func.sum(SaleItem.taxable_paise), 0),
                 func.coalesce(func.sum(SaleItem.cost_paise), 0),
             )
             .select_from(SaleItem)
+            .join(Sale, Sale.id == SaleItem.sale_id)
+            .filter(Sale.cancelled_at.is_(None))
             .join(Piece, Piece.id == SaleItem.piece_id)
             .join(SupplierBill, SupplierBill.id == Piece.bill_id)
             .group_by(SupplierBill.supplier_id)
@@ -421,7 +422,7 @@ def supplier_table() -> list[dict]:
     }
     rows = []
     for supplier_id, name, bills, pieces, cost in bought:
-        price, taxable, sold_cost = sold.get(supplier_id, (0, 0, 0))
+        price, sold_cost = sold.get(supplier_id, (0, 0))
         counts = status[supplier_id]
         rows.append({
             "name": name,
@@ -432,8 +433,8 @@ def supplier_table() -> list[dict]:
             "in_stock": counts.get("IN_STOCK", 0),
             "missing": counts.get("MISSING", 0),
             "sales_paise": price,
-            "margin_paise": taxable - sold_cost,
-            "margin_pct": round((taxable - sold_cost) * 100 / taxable, 1) if taxable else None,
+            "margin_paise": price - sold_cost,
+            "margin_pct": round((price - sold_cost) * 100 / price, 1) if price else None,
             "sold_pct": round(counts.get("SOLD", 0) * 100 / pieces) if pieces else 0,
         })
     rows.sort(key=lambda r: (-r["bought"], r["name"].lower()))
@@ -492,6 +493,8 @@ def pieces_list(q: str = "", status: str = "", place: str = "") -> dict:
             {
                 "code": p.code,
                 "title": p.product.title,
+                "dress_id": p.product.dress_id,
+                "website": p.product.status,
                 "size": p.size,
                 "supplier": p.bill.supplier.name if p.bill and p.bill.supplier else "",
                 "cost_paise": p.cost_paise,
@@ -523,7 +526,7 @@ def customers() -> dict:
     pieces = dict(
         db.session.query(Sale.customer_phone, SIGNED_PIECES)
         .join(SaleItem, SaleItem.sale_id == Sale.id)
-        .filter(Sale.customer_phone != "")
+        .filter(Sale.customer_phone != "", Sale.cancelled_at.is_(None))
         .group_by(Sale.customer_phone)
         .all()
     )
@@ -535,16 +538,16 @@ def customers() -> dict:
             func.min(Sale.sold_at),
             func.max(Sale.sold_at),
         )
-        .filter(Sale.customer_phone != "")
+        .filter(Sale.customer_phone != "", Sale.cancelled_at.is_(None))
         .group_by(Sale.customer_phone)
         .order_by(func.sum(Sale.total_paise).desc())
         .limit(CUSTOMER_LIMIT)
         .all()
     )
-    known = db.session.query(func.count(func.distinct(Sale.customer_phone))).filter(Sale.customer_phone != "").scalar()
+    known = db.session.query(func.count(func.distinct(Sale.customer_phone))).filter(Sale.customer_phone != "", Sale.cancelled_at.is_(None)).scalar()
     walk_in_bills, walk_in_paise = (
         db.session.query(func.coalesce(NOT_EXCHANGE, 0), func.coalesce(func.sum(Sale.total_paise), 0))
-        .filter(Sale.customer_phone == "")
+        .filter(Sale.customer_phone == "", Sale.cancelled_at.is_(None))
         .one()
     )
     # The name given at each number's latest sale that had one.
@@ -553,7 +556,7 @@ def customers() -> dict:
     if phones:
         for phone, name in (
             db.session.query(Sale.customer_phone, Sale.customer_name)
-            .filter(Sale.customer_phone.in_(phones), Sale.customer_name != "")
+            .filter(Sale.customer_phone.in_(phones), Sale.customer_name != "", Sale.cancelled_at.is_(None))
             .order_by(Sale.sold_at, Sale.id)
             .all()
         ):
@@ -600,14 +603,21 @@ def sales_csv(month: str) -> str:
         .all()
     )
     out = io.StringIO()
-    out.write("﻿")  # so Excel reads the file as UTF-8
+    out.write("\ufeff")  # so Excel reads the file as UTF-8
     writer = csv.writer(out)
     writer.writerow([
-        "Bill no", "Date", "Piece", "Description", "HSN", "Size", "GST rate %",
-        "Value before GST (Rs)", "GST (Rs)", "Price with GST (Rs)", "Paid by", "Where",
+        "Bill no", "Date", "Customer", "Phone", "Where", "Paid by", "Piece", "Description", "Size",
+        "Price (Rs)", "Cost (Rs)", "Profit (Rs)",
     ])
     for sale in sales:
         where = names.get(sale.exhibition_id, HOME)
+        if sale.cancelled_at is not None:
+            # Kept in the list so the bill numbers have no gaps; it adds to nothing.
+            writer.writerow([
+                _text(sale.bill_no), ist_day(sale.sold_at).isoformat(), "", "", _text(where), "", "",
+                "Cancelled", "", "", "", "",
+            ])
+            continue
         paid = PAYMENTS.get(sale.payment, sale.payment)
         if sale.total_paise < 0:
             paid = f"Given back by {paid}"
@@ -616,9 +626,10 @@ def sales_csv(month: str) -> str:
             if item.returned_item_id is not None:
                 description = f"Brought back from bill {item.returned_item.sale.bill_no}: {description}"
             writer.writerow([
-                _text(sale.bill_no), ist_day(sale.sold_at).isoformat(), _text(item.code), _text(description),
-                _text(item.hsn), _text(item.size), item.gst_rate, _rupees(item.taxable_paise), _rupees(item.gst_paise),
-                _rupees(item.price_paise), paid, _text(where),
+                _text(sale.bill_no), ist_day(sale.sold_at).isoformat(), _text(sale.customer_name),
+                _text(sale.customer_phone), _text(where), paid, _text(item.code), _text(description),
+                _text(item.size), _rupees(item.price_paise), _rupees(item.cost_paise),
+                _rupees(item.price_paise - item.cost_paise),
             ])
     return out.getvalue()
 
@@ -632,14 +643,13 @@ def purchases_csv(month: str) -> str:
     out.write("﻿")
     writer = csv.writer(out)
     writer.writerow([
-        "Supplier", "Supplier GSTIN", "Bill no", "Bill date", "Pieces",
-        "Value before GST (Rs)", "GST (Rs)", "Bill total as typed (Rs)",
+        "Supplier", "Bill no", "Bill date", "Pieces", "Cost of pieces (Rs)", "Bill total as typed (Rs)",
     ])
     for bill in bills:
-        t = totals.get(bill.id, {"pieces": 0, "cost_paise": 0, "gst_paise": 0})
+        t = totals.get(bill.id, {"pieces": 0, "cost_paise": 0})
         writer.writerow([
-            _text(bill.supplier.name if bill.supplier else ""), _text(bill.supplier.gstin if bill.supplier else ""),
+            _text(bill.supplier.name if bill.supplier else ""),
             _text(bill.bill_no), _bill_day(bill).isoformat(), t["pieces"], _rupees(t["cost_paise"]),
-            _rupees(t["gst_paise"]), _rupees(bill.total_paise),
+            _rupees(bill.total_paise),
         ])
     return out.getvalue()

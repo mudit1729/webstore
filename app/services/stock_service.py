@@ -159,21 +159,21 @@ def clean_name(value) -> str:
 
 
 def clean_phone(value: str) -> str:
-    """A WhatsApp number as digits with its country code. Ten digits on their
+    """A phone number as digits with its country code. Ten digits on their
     own are an Indian mobile. A number written with + keeps its own country
     code, for customers abroad (+1 for the US and Canada, +44, +971 ...)."""
     raw = str(value).strip() if value else ""
     digits = re.sub(r"\D", "", raw)
     if raw.startswith("+") and digits:
         if digits.startswith("0") or not 8 <= len(digits) <= 15 or (digits.startswith("91") and len(digits) != 12):
-            raise StockError("Check the WhatsApp number and its country code.")
+            raise StockError("Check the phone number and its country code.")
         return digits
     if len(digits) == 10:
         digits = "91" + digits
     elif len(digits) == 11 and digits.startswith("0"):
         digits = "91" + digits[1:]
     if digits and not (11 <= len(digits) <= 13):
-        raise StockError("The WhatsApp number should have 10 digits.")
+        raise StockError("The phone number should have 10 digits.")
     return digits
 
 
@@ -302,20 +302,25 @@ def supplier_names(limit: int = 30) -> list[str]:
 def sync_payload(since: str | None) -> dict:
     """Pieces changed since the phone last asked, plus places, exhibitions
     and supplier names (no costs; workers see this)."""
+    from app.services.stock_edits import removed_since
+
     now = utcnow()
     query = Piece.query.options(db.joinedload(Piece.product))
     full = True
+    removed: list[str] = []
     if since:
         try:
             cutoff = parse_when(since) - timedelta(seconds=5)
             query = query.filter(Piece.updated_at >= cutoff)
             full = False
+            removed = removed_since(cutoff)
         except (StockError, OverflowError):
             pass  # an unreadable or absurd `since` means a full sync
     return {
         "now": now.isoformat(),
         "full": full,
         "pieces": [piece_dict(p) for p in query.order_by(Piece.id).all()],
+        "removed": removed,
         "locations": list_locations(),
         "exhibitions": [
             {k: v for k, v in exhibition_dict(ex).items() if k != "stall_fee_paise"}
@@ -815,6 +820,8 @@ def _apply_exchange(op: dict, ref: str, at: datetime) -> dict:
     original = _bill(op.get("exchange_of"))
     if original is None:
         raise StockError("That bill was not found.")
+    if original.cancelled_at is not None:
+        raise StockError(f"Bill {original.bill_no} was cancelled, so it can't be exchanged.")
     back_codes = _codes(op.get("returns"))
     if not back_codes:
         raise StockError("Choose the pieces the customer brought back.")
@@ -1075,13 +1082,12 @@ def sale_dict(sale: Sale) -> dict:
         "customer_phone": sale.customer_phone,
         "customer_name": sale.customer_name,
         "total_paise": sale.total_paise,
-        "gst_paise": sale.gst_paise,
         "bill_url": f"{base}/bill/{sale.view_token}",
         "exchange_of": sale.exchange_of.bill_no if sale.exchange_of_id else None,
         "items": [
             {
                 "code": i.code, "title": i.description, "size": i.size, "price_paise": i.price_paise,
-                "gst_rate": i.gst_rate, "returned": i.returned_item_id is not None,
+                "returned": i.returned_item_id is not None,
             }
             for i in sale.items
         ],
@@ -1125,7 +1131,7 @@ def find_bills(q: str, limit: int = 10) -> list[dict]:
     piece = Piece.query.filter_by(code=upper).first()
     if piece is not None and piece.sale_id:
         sale = db.session.get(Sale, piece.sale_id)
-        if sale:
+        if sale and sale.cancelled_at is None:
             found.append(sale)
     conditions = [
         Sale.bill_no == upper,
@@ -1143,7 +1149,7 @@ def find_bills(q: str, limit: int = 10) -> list[dict]:
         conditions.append(Sale.customer_name.icontains(q, autoescape=True))
     rows = (
         Sale.query.options(db.selectinload(Sale.items))
-        .filter(db.or_(*conditions))
+        .filter(db.or_(*conditions), Sale.cancelled_at.is_(None))
         .order_by(Sale.sold_at.desc(), Sale.id.desc())
         .limit(limit)
         .all()
@@ -1228,7 +1234,7 @@ def exhibition_summary(ex: Exhibition) -> dict:
             func.coalesce(func.sum(SaleItem.cost_paise), 0),
         )
         .join(Sale, Sale.id == SaleItem.sale_id)
-        .filter(Sale.exhibition_id == ex.id)
+        .filter(Sale.exhibition_id == ex.id, Sale.cancelled_at.is_(None))
         .one()
     )
     out_pieces = (
@@ -1365,7 +1371,7 @@ def home_stats(owner: bool = True) -> dict:
 
     sales = (
         Sale.query.options(db.selectinload(Sale.items))
-        .filter(Sale.sold_at >= day_start)
+        .filter(Sale.sold_at >= day_start, Sale.cancelled_at.is_(None))
         .order_by(Sale.sold_at.desc())
         .all()
     )
@@ -1452,5 +1458,5 @@ def home_stats(owner: bool = True) -> dict:
     }
     if owner:
         stats["stock_cost_paise"] = int(stock_cost)
-        stats["margin_today_paise"] = sum(i.taxable_paise - (i.cost_paise or 0) for s in sales for i in s.items)
+        stats["margin_today_paise"] = sum(i.price_paise - (i.cost_paise or 0) for s in sales for i in s.items)
     return stats

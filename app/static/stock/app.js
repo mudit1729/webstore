@@ -48,11 +48,8 @@
     if (r >= 1e5) return sign + '₹' + (r / 1e5).toFixed(1).replace(/\.0$/, '') + ' L';
     return inr(paise);
   };
-  // GST on clothing: 5% when the piece is ₹2,500 or less before GST, else 18%.
-  const gstRate = (paise) => (paise * 100 <= 250000 * 105 ? 5 : 18);
-  const gstPart = (paise, rate) => paise - Math.round((paise * 100) / (100 + rate));
-  // The markup buttons under a selling price: cost before GST plus 50%, 100%
-  // or 200%, rounded up to ₹100.
+  // The markup buttons under a selling price: the cost as typed plus 50%,
+  // 100% or 200%, rounded up to ₹100.
   const MARKUPS = [50, 100, 200];
   const markupPrice = (costPaise, pct) => Math.ceil((costPaise * (100 + pct)) / 1000000) * 10000;
   const count = (n, one, many) => `${(n || 0).toLocaleString('en-IN')} ${n === 1 ? one : (many || one + 's')}`;
@@ -334,6 +331,30 @@
     const data = await api('/stock/api/sync' + query);
     if (data.full) S.pieces = {};
     data.pieces.forEach((p) => { S.pieces[p.c] = p; });
+    // Pieces the owner deleted on the laptop (added by mistake): forget them,
+    // and take them off a tag list waiting to print and off a sale or
+    // exchange being rung up. After a full sync, a code the server no longer
+    // lists is gone too.
+    const removed = Array.isArray(data.removed) ? data.removed : [];
+    removed.forEach((c) => { delete S.pieces[c]; });
+    const gone = (c) => removed.includes(c) || (data.full && !S.pieces[c]);
+    if (S.tags && Array.isArray(S.tags.codes)) {
+      const left = S.tags.codes.filter((c) => !gone(c));
+      if (left.length !== S.tags.codes.length) { S.tags.codes = left; save('tags'); }
+    }
+    const dropped = [];
+    [['sell', S.sell], ['exch', S.exch]].forEach(([key, cart]) => {
+      if (!cart || !Array.isArray(cart.items) || cart.done) return;
+      const left = cart.items.filter((i) => !gone(i.code));
+      if (left.length === cart.items.length) return;
+      cart.items.filter((i) => gone(i.code)).forEach((i) => dropped.push(i.code));
+      cart.items = left;
+      save(key);
+    });
+    if (dropped.length) {
+      toast(`${dropped.join(', ')} ${dropped.length === 1 ? 'was' : 'were'} removed on the laptop, so ${dropped.length === 1 ? 'it is' : 'they are'} off this sale.`, true);
+      if (!busyTyping()) render();
+    }
     S.locations = data.locations;
     S.exhibitions = data.exhibitions;
     if (Array.isArray(data.suppliers)) S.suppliers = data.suppliers;
@@ -439,7 +460,7 @@
     master: 'master', inventory: 'master', exhibitions: 'master', scan: 'master', count: 'master', settings: 'master',
   };
   const LEGACY = { home: null, sell: 'sale', add: 'record', more: 'settings' };
-  const isRoute = (name) => name in ROUTE_VIEW || /^exhibition-\d+$/.test(name);
+  const isRoute = (name) => name in ROUTE_VIEW || /^exhibition-\d+$/.test(name) || /^piece-[A-Za-z0-9-]+$/.test(name);
   const viewOf = (name) => ROUTE_VIEW[name] || 'master';
   const tagsWaiting = () => !!(S.tags && S.tags.codes && S.tags.codes.length && S.tags.stage !== 'done');
   const entryFor = (view) => (view === 'record' ? (tagsWaiting() && !S.bill ? 'tags' : 'record') : view);
@@ -609,16 +630,12 @@
   function lineFigures(line) {
     const price = Math.round(parseFloat(line.price_inr) * 100) || 0;
     const cost = Math.round(parseFloat(line.cost_inr) * 100) || 0;
-    const rate = gstRate(price);
-    const taxable = price ? Math.round((price * 100) / (100 + rate)) : 0;
     const sized = Object.values(line.sizes || {}).reduce((s, n) => s + (n || 0), 0);
-    return { price, cost, rate, taxable, sized, quantity: parseInt(line.quantity, 10) || 0 };
+    return { price, cost, sized, quantity: parseInt(line.quantity, 10) || 0 };
   }
 
   function priceNotes(f, n) {
-    const chip = `<span class="gst ${f.price && f.rate === 18 ? 'high' : ''}">${f.price ? (f.rate === 18 ? 'Above ₹2,500: 18% GST' : '₹2,500 or less: 5% GST') : 'GST comes from the price'}</span>`;
-    const low = f.price && f.cost && f.taxable < f.cost ? '<span class="small error">Less than the cost</span>' : '';
-    return chip + low;
+    return f.price && f.cost && f.price < f.cost ? '<span class="small error">Less than the cost</span>' : '';
   }
 
   // MU = markup on the cost. A button is lit when the price is that markup.
@@ -686,6 +703,7 @@
         </section>`;
     const lines = bill.lines.map((line, n) => {
       const f = lineFigures(line);
+      const notes = priceNotes(f, n);
       const sizes = SIZE_CHOICES.map((size) => {
         const value = (line.sizes || {})[size] || 0;
         return `<div class="stepper ${value ? 'on' : ''}"><b>${esc(size)}</b>
@@ -695,22 +713,17 @@
       }).join('');
       return `<article class="card stack line-card" aria-label="Item ${n + 1}">
         <div class="line-head"><span>${line.description ? 'On the bill: ' + esc(line.description) : `Item ${n + 1}`}</span>
-          <span class="row nowrap">${line.hsn ? `<span>HSN ${esc(line.hsn)}</span>` : ''}
-          ${bill.lines.length > 1 ? `<button class="remove" data-act="dropLine" data-line="${n}" aria-label="Remove item ${n + 1}">×</button>` : ''}</span></div>
+          <span class="row nowrap">${bill.lines.length > 1 ? `<button class="remove" data-act="dropLine" data-line="${n}" aria-label="Remove item ${n + 1}">×</button>` : ''}</span></div>
         <div class="grid-2">
           <label class="field"><span>Pieces</span><input type="number" inputmode="numeric" min="1" max="200" value="${esc(line.quantity)}" data-bind="bill.lines.${n}.quantity" data-type="int"></label>
-          <label class="field"><span>Cost each, before GST (₹)</span><input type="number" inputmode="decimal" min="0" step="0.01" value="${esc(line.cost_inr)}" data-bind="bill.lines.${n}.cost_inr"></label>
+          <label class="field"><span>Cost each (₹)</span><input type="number" inputmode="decimal" min="0" step="0.01" value="${esc(line.cost_inr)}" data-bind="bill.lines.${n}.cost_inr"></label>
         </div>
         <label class="field"><span>Name on the tag</span><input type="text" value="${esc(line.title)}" maxlength="60" placeholder="e.g. Salwar suit" data-bind="bill.lines.${n}.title"></label>
-        <label class="field"><span>Selling price, with GST (₹)</span><input class="price-input" type="number" inputmode="numeric" min="1" value="${esc(line.price_inr)}" data-bind="bill.lines.${n}.price_inr"></label>
+        <label class="field"><span>Selling price (₹)</span><input class="price-input" type="number" inputmode="numeric" min="1" value="${esc(line.price_inr)}" data-bind="bill.lines.${n}.price_inr"></label>
         <div class="segmented markups" id="markups-${n}" role="group" aria-label="Markup on the cost">${markupButtons(f, n)}</div>
-        <div class="row" id="price-notes-${n}">${priceNotes(f, n)}</div>
+        <div class="row" id="price-notes-${n}"${notes ? '' : ' hidden'}>${notes}</div>
         <div class="stack tight"><div class="spread"><span class="field-label">Sizes</span><span class="small" id="sizesum-${n}">${sizeLabel(f)}</span></div>
           <div class="sizes">${sizes}</div></div>
-        <details><summary class="small muted">HSN and GST on the supplier's bill</summary><div class="grid-2" style="margin-top:8px">
-          <label class="field"><span>HSN</span><input type="text" inputmode="numeric" value="${esc(line.hsn)}" data-bind="bill.lines.${n}.hsn"></label>
-          <label class="field"><span>GST on the bill (%)</span><input type="number" inputmode="numeric" value="${esc(line.gst_rate)}" data-bind="bill.lines.${n}.gst_rate"></label>
-        </div></details>
       </article>`;
     }).join('');
     const fromSupplier = supplierPicks(bill);
@@ -731,18 +744,11 @@
   }
 
   // ── Stock in: step 3, print tags ────────────────────────────────────────
-  function laptopLine() {
-    const printer = S.printer;
-    if (!printer) return S.online ? 'Checking the shop laptop…' : 'Offline';
-    if (printer.ready) return 'The shop laptop\'s print station is open and ready.';
-    return `The shop laptop's print station is not open${printer.seen_at ? ` (last seen ${esc(fmtDay(printer.seen_at, { day: 'numeric', month: 'short' }))} ${esc(fmtTime(printer.seen_at))})` : ''}. Tags wait there until it is.`;
-  }
-
   function printerCard() {
     if (!RP.supported) {
       return `<section class="card printer-card"><div class="row nowrap"><span class="p-icon">${ICON.printer}</span>
         <span class="what"><strong>No Bluetooth in this browser</strong>
-        <span class="small muted">To print from this phone, use Chrome on an Android phone. On an iPhone, open www.rangoli-boutique.com/stock in the Bluefy browser. Or send the tags to the shop laptop.</span></span></div></section>`;
+        <span class="small muted">To print from this phone, use Chrome on an Android phone. On an iPhone, open www.rangoli-boutique.com/stock in the Bluefy browser.</span></span></div></section>`;
     }
     const st = RP.state;
     const line = {
@@ -809,11 +815,10 @@
         <div class="grid-2"><button class="btn btn-primary" data-act="tagsPrinted">Yes, all printed</button>
         <button class="btn" data-act="printTags">Print again</button></div></div>`;
     } else if (!RP.supported) {
-      foot = `<button class="btn btn-primary btn-block btn-big" data-act="sendToLaptop">Send ${count(n, 'tag')} to the shop laptop</button>
-        <span class="small muted center">${laptopLine()}</span>`;
+      foot = `<button class="btn btn-block btn-big" data-act="tagsDone">Print them later</button>
+        <span class="small muted center">They stay on the list of pieces without a printed tag.</span>`;
     } else {
-      foot = `<button class="btn btn-primary btn-block btn-big" data-act="printTags"${printing ? ' disabled' : ''}>${ICON.printer}${printing ? 'Printing…' : `Print ${count(n, 'tag')}`}</button>
-        <button class="btn btn-quiet" data-act="sendToLaptop"${printing ? ' disabled' : ''}>Send to the shop laptop instead</button>`;
+      foot = `<button class="btn btn-primary btn-block btn-big" data-act="printTags"${printing ? ' disabled' : ''}>${ICON.printer}${printing ? 'Printing…' : `Print ${count(n, 'tag')}`}</button>`;
     }
     return `
       <section class="tag-stage" aria-label="Tag preview">${stage}
@@ -838,12 +843,10 @@
 
   function tagsDone(tags) {
     const n = tags.codes.length;
-    const laptop = tags.via === 'laptop';
     return `<section class="screen">${switcher('record')}${topBar('Stock in', { sub: 'All three steps done' })}${steps(4)}
       <div class="card stack done-card"><div class="done-mark">${ICON.check}</div>
-        <h2 class="mid">${laptop ? `${count(n, 'tag')} sent to the shop laptop` : `${count(n, 'tag')} printed`}</h2>
-        <p>Pin each tag on with the tag gun. A design goes on the website once it also has a photo.</p>
-        ${laptop ? `<p class="small muted">${laptopLine()}</p>` : ''}</div>
+        <h2 class="mid">${count(n, 'tag')} printed</h2>
+        <p>Pin each tag on with the tag gun. A design goes on the website once it also has a photo.</p></div>
       <div class="actions"><button class="btn btn-primary btn-block btn-big" data-act="tagsDone">Add the next bill</button>
         <button class="btn btn-block" data-act="tagsToPhotos">Add website photos</button></div></section>`;
   }
@@ -903,14 +906,8 @@
 
   // ── Sale ──────────────────────────────────────────────────────────────
   function saleTotals(items) {
-    let total = 0; let g5 = 0; let g18 = 0;
-    items.forEach((i) => {
-      const rate = gstRate(i.price);
-      const gst = gstPart(i.price, rate);
-      total += i.price;
-      if (rate === 18) g18 += gst; else g5 += gst;
-    });
-    return { total, line: total ? `GST included: ${inr(g5 + g18)}` : 'Scan a tag to start' };
+    const total = items.reduce((s, i) => s + (i.price || 0), 0);
+    return { total, line: items.length ? count(items.length, 'piece') : 'Scan a tag to start' };
   }
 
   const placeName = (where) => (where == null ? 'Home' : ((S.exhibitions.find((e) => e.location_id === where) || {}).name || 'Exhibition'));
@@ -944,7 +941,7 @@
   function phoneField(key, st) {
     const cc = st.cc || '91';
     const shown = (COUNTRIES.find((c) => c[0] === cc) || COUNTRIES[0])[1];
-    return `<div class="field"><span id="${key}-phone-l">Customer's WhatsApp number</span>
+    return `<div class="field"><span id="${key}-phone-l">Customer's phone number</span>
       <span class="prefixed phone">
         <span class="cc"><span aria-hidden="true">${shown}</span>
           <select data-bind="${key}.cc" aria-label="Country">${COUNTRIES.map(([c, code, name]) => `<option value="${c}"${c === cc ? ' selected' : ''}>${name} ${code}</option>`).join('')}</select></span>
@@ -957,17 +954,17 @@
     const raw = String(st.phone || '').trim();
     if (!raw) return { value: '' };
     let d = digits(raw);
-    if (raw.startsWith('+')) return d.length >= 8 && d.length <= 15 ? { value: '+' + d } : { error: 'Check the WhatsApp number.' };
+    if (raw.startsWith('+')) return d.length >= 8 && d.length <= 15 ? { value: '+' + d } : { error: 'Check the phone number.' };
     const cc = st.cc || '91';
     if (cc === '91') {
       if (d.length === 11 && d.startsWith('0')) d = d.slice(1); // 09876543210
       if (d.length === 12 && d.startsWith('91')) d = d.slice(2);
-      return d.length === 10 ? { value: '+91' + d } : { error: 'The WhatsApp number should have 10 digits.' };
+      return d.length === 10 ? { value: '+91' + d } : { error: 'The phone number should have 10 digits.' };
     }
     d = d.replace(/^0+/, ''); // a UK 07700 … number
     if (d.startsWith(cc) && d.length > 10) d = d.slice(cc.length);
     if (cc === '1') return d.length === 10 ? { value: '+1' + d } : { error: 'A US or Canada number has 10 digits.' };
-    return d.length >= 6 && d.length <= 12 ? { value: '+' + cc + d } : { error: 'Check the WhatsApp number.' };
+    return d.length >= 6 && d.length <= 12 ? { value: '+' + cc + d } : { error: 'Check the phone number.' };
   }
 
   // Digits with a country code (from a saved bill) → the country and the rest.
@@ -988,10 +985,9 @@
   // One piece in a sale (or taken on an exchange), with its price to change.
   function cartItem(i, n, key, removeAct) {
     const p = S.pieces[i.code] || {};
-    const rate = gstRate(i.price);
     return `<div class="cart-item">
         <span class="what"><span><span class="code">${esc(i.code)}</span> ${esc(p.t || '')}</span>
-          <span class="row small muted">${p.s ? esc(sizeText(p.s)) : ''}<span class="gst" id="gst-${key}-${n}"${rate === 18 ? '' : ' hidden'}>18% GST</span>
+          <span class="row small muted">${p.s ? esc(sizeText(p.s)) : ''}
           ${i.price !== p.p && p.p ? `<span>tag ${inr(p.p)}</span>` : ''}</span></span>
         <label class="price-field"><span class="sr-only">Price of ${esc(i.code)} in rupees</span><span aria-hidden="true">₹</span>
           <input type="number" inputmode="numeric" min="1" value="${rupees(i.price)}" data-bind="${key}.items.${n}.price" data-type="rupees"></label>
@@ -1045,7 +1041,7 @@
       ${sale.items.length ? '' : todaySales()}
       <div class="sticky-foot">
         <div class="total"><span class="muted">Total</span><strong id="sell-total">${inr(totals.total)}</strong></div>
-        <span class="small muted" id="sell-gst">${esc(totals.line)}</span>
+        <span class="small muted" id="sell-line">${esc(totals.line)}</span>
         <button class="btn btn-primary btn-block btn-big" data-act="completeSale" id="complete-sale" ${sale.items.length ? '' : 'disabled'}>Complete sale · ${inr(totals.total)}</button>
       </div>
     </section>`;
@@ -1092,6 +1088,10 @@
   }
 
   const waLink = (sale) => `https://wa.me/${digits(sale.customer_phone)}?text=${encodeURIComponent(billMessage(sale))}`;
+  // A text message has no bold, so the *stars* go. "?&body=" opens with the text on both iPhone and Android.
+  const smsLink = (sale) => `sms:+${digits(sale.customer_phone)}?&body=${encodeURIComponent(billMessage(sale).replace(/\*/g, ''))}`;
+  const sendButtons = (sale, what) => `<a class="btn btn-primary btn-block btn-big" href="${esc(waLink(sale))}" target="_blank" rel="noopener">Send ${what} on WhatsApp</a>
+        <a class="btn btn-block btn-big" href="${esc(smsLink(sale))}">Send ${what} as a text message</a>`;
 
   function saleDone(done) {
     const saved = S.sales[done.ref];
@@ -1102,13 +1102,13 @@
       bill = alertBox('bad', 'The sale was not saved', saved.failed);
     } else if (saved && saved.customer_phone) {
       bill = `<p>Bill <strong>${esc(saved.bill_no)}</strong>${saved.customer_name ? ` for ${esc(saved.customer_name)}` : ''}, paid by ${esc(saved.payment_label)}.</p>
-        <a class="btn btn-primary btn-block btn-big" href="${esc(waLink(saved))}" target="_blank" rel="noopener">Send the bill on WhatsApp</a>
-        <p class="small muted">Opens WhatsApp with the bill ready to send. <a href="${esc(saved.bill_url)}" target="_blank" rel="noopener">See the bill</a></p>`;
+        ${sendButtons(saved, 'the bill')}
+        <p class="small muted">Each opens with the bill ready to send. <a href="${esc(saved.bill_url)}" target="_blank" rel="noopener">See the bill</a></p>`;
     } else if (saved) {
-      bill = `<p>Bill <strong>${esc(saved.bill_no)}</strong>${saved.customer_name ? ` for ${esc(saved.customer_name)}` : ''}, paid by ${esc(saved.payment_label)}. No WhatsApp number was given.</p>
+      bill = `<p>Bill <strong>${esc(saved.bill_no)}</strong>${saved.customer_name ? ` for ${esc(saved.customer_name)}` : ''}, paid by ${esc(saved.payment_label)}. No phone number was given.</p>
         <p class="small muted"><a href="${esc(saved.bill_url)}" target="_blank" rel="noopener">See the bill</a></p>`;
     } else {
-      bill = `<p class="muted">${pending && !S.online ? 'Saved on this phone. The bill number and WhatsApp bill come as soon as the phone is back online.' : 'Sending…'}</p>`;
+      bill = `<p class="muted">${pending && !S.online ? 'Saved on this phone. The bill number and the buttons to send the bill come as soon as the phone is back online.' : 'Sending…'}</p>`;
     }
     const t = todayTotals();
     // What the server really sold may be less than what the phone sent.
@@ -1182,7 +1182,7 @@
       const many = X.results && X.results.length > 1;
       return `<section class="screen">${head}
         ${scanBox('Scan a piece, or type the bill', true)}
-        <p class="small muted">Scanning the tag of a piece the customer brought back opens its bill. You can also type the bill number, their WhatsApp number or their name.</p>
+        <p class="small muted">Scanning the tag of a piece the customer brought back opens its bill. You can also type the bill number, their phone number or their name.</p>
         ${X.loading ? '<p class="muted">Looking for the bill…</p>' : ''}
         ${X.error ? alertBox('bad', X.error, '') : ''}
         ${many ? `<section class="stack tight" aria-labelledby="found-h">
@@ -1248,7 +1248,7 @@
       body = alertBox('bad', 'The exchange was not saved', saved.failed);
     } else if (saved) {
       body = `<p>Bill <strong>${esc(saved.bill_no)}</strong>, for bill ${esc(saved.exchange_of)}${saved.customer_name ? ` · ${esc(saved.customer_name)}` : ''}. ${esc(moneyLine(saved, false))}.</p>
-        ${saved.customer_phone ? `<a class="btn btn-primary btn-block btn-big" href="${esc(waLink(saved))}" target="_blank" rel="noopener">Send it on WhatsApp</a>` : ''}
+        ${saved.customer_phone ? sendButtons(saved, 'it') : ''}
         <p class="small muted"><a href="${esc(saved.bill_url)}" target="_blank" rel="noopener">See the bill</a></p>`;
     } else {
       body = `<p class="muted">${pending && !S.online ? 'Saved on this phone. The bill number comes as soon as the phone is back online.' : 'Sending…'}</p>`;
@@ -1361,7 +1361,7 @@
       ${switcher('master')}
       <div class="lock-hero"><span class="lock-mark">${ICON.lock}</span>
         <h1 class="screen-title">Master is for the owner</h1>
-        <p class="muted">Inventory, exhibitions, stock counts, profit and GST.</p></div>
+        <p class="muted">Inventory, exhibitions, stock counts and profit.</p></div>
       ${body}
       <p class="small muted center">Master locks again after 10 minutes without use, or as soon as this phone goes back to Stock in or Sale.</p>
     </section>`;
@@ -1401,7 +1401,7 @@
         ${tile({ to: 'inventory' }, ICON.list, 'Inventory', 'Find any piece')}
         ${tile({ to: 'exhibitions' }, ICON.show, 'Exhibitions', 'Pieces out and back')}
         ${tile({ to: 'count' }, ICON.count, 'Count stock', 'Scan one rack')}
-        ${tile({ href: '/stock/dashboard' }, ICON.chart, 'Profit and GST', 'Each month, for the accountant')}
+        ${tile({ href: '/stock/dashboard' }, ICON.chart, 'Profit', 'Each month, on the laptop')}
       </nav>
       <nav class="links" aria-label="More">
         <a href="/stock/dashboard#suppliers">Suppliers</a>
@@ -1427,10 +1427,10 @@
     const d = inv.data;
     if (!d) return '<p class="muted small">Loading…</p>';
     if (!d.pieces.length) return '<p class="muted">No pieces match.</p>';
-    const rows = d.pieces.map((p) => `<div class="item"><span class="what">
+    const rows = d.pieces.map((p) => `<button type="button" class="item item-btn" data-act="go" data-to="piece-${esc(p.code)}"><span class="what">
         <span><span class="code">${esc(p.code)}</span> ${esc(p.title)}</span>
-        <span class="small muted">${esc([p.size ? `Size ${p.size}` : '', p.status === 'IN_STOCK' ? p.place : STATUS_NAME[p.status], p.supplier].filter(Boolean).join(' · '))}</span></span>
-      <span class="num-col"><span class="price">${inr(p.price_paise)}</span><span class="small muted">cost ${inr(p.cost_paise)}</span></span></div>`).join('');
+        <span class="small muted">${esc([p.size ? `Size ${p.size}` : '', p.status === 'IN_STOCK' ? p.place : STATUS_NAME[p.status], p.supplier, p.website === 'PUBLISHED' || p.website === 'SOLD_OUT' ? 'On website' : ''].filter(Boolean).join(' · '))}</span></span>
+      <span class="num-col"><span class="price">${inr(p.price_paise)}</span><span class="small muted">cost ${inr(p.cost_paise)}</span></span>${ICON.chevron}</button>`).join('');
     const more = d.total > d.pieces.length ? `<p class="small muted">Showing the newest ${d.pieces.length}. Search to narrow it down.</p>` : '';
     return `<div class="list">${rows}</div>${more}`;
   }
@@ -1471,6 +1471,102 @@
     </section>`;
   };
 
+  // ── Master: one piece, and its place on the website ───────────────────
+  const dressOf = (code) => String(code).replace(/-[^-]*$/, '');
+  S.piece = S.piece || {};
+
+  async function loadPiece(code) {
+    const cur = S.piece[code] || (S.piece[code] = {});
+    cur.error = '';
+    try {
+      cur.data = await api(`/stock/api/pieces/${encodeURIComponent(code)}`);
+    } catch (e) {
+      if (e.status !== 403) cur.error = e.message;
+    }
+    if (route() === `piece-${code}` && !busyTyping()) render();
+  }
+
+  function pieceView(code) {
+    const cur = S.piece[code] || {};
+    const p = cur.data;
+    const back = 'inventory';
+    if (!p) {
+      return `<section class="screen">${switcher('master')}${topBar(code, { back })}
+        ${cur.error ? alertBox('bad', 'Could not load this piece', cur.error) : '<p class="muted small">Loading…</p>'}</section>`;
+    }
+    const w = p.website || {};
+    const off = S.online ? '' : ' disabled';
+    const busy = S.ui.webBusy ? ' disabled' : '';
+    const kv = (k, v) => (v ? `<div class="kv"><span class="small muted">${k}</span><span>${esc(v)}</span></div>` : '');
+    const place = p.status === 'IN_STOCK' ? p.place : p.status_label;
+    const sold = p.sold ? `${fmtDay(p.sold, { day: 'numeric', month: 'short', year: 'numeric' })}${p.sale && p.sale.bill_no ? ` · bill ${p.sale.bill_no}` : ''}` : '';
+    const came = p.received ? fmtDay(p.received, { day: 'numeric', month: 'short', year: 'numeric' }) : '';
+    const details = `<section class="card stack tight" aria-label="This piece">
+      <div class="kv-grid">${kv('Selling price', inr(p.price_paise))}${kv('Cost', inr(p.cost_paise))}
+      ${kv('Size', p.size ? sizeText(p.size).replace(/^Size /, '') : '')}${kv(p.status === 'IN_STOCK' ? 'Where it is' : 'Status', place)}
+      ${kv('Supplier', p.supplier)}${kv('Came in', came)}${kv('Sold', sold)}</div>
+      <p class="small muted">To change these, use the laptop.</p></section>`;
+    const photo = w.photo_url ? `<img src="${esc(w.photo_url)}" alt="Photo of ${esc(p.dress_id)}" style="width:100%;max-height:260px;object-fit:contain;border-radius:var(--radius-lg);background:var(--tray)">` : '';
+    const stockNote = w.on && !w.in_stock ? ' None are in stock, so it shows as sold out.' : '';
+    const note = cur.note ? `<p class="small">${esc(cur.note)}</p>` : '';
+    const dress = esc(p.dress_id);
+    const photoBtn = `<label class="btn btn-block${S.online && !S.ui.webBusy ? '' : ' disabled'}">${ICON.camera}${w.has_photo ? 'Change the photo' : 'Take a photo'}
+      <input type="file" accept="image/*" capture="environment" data-file="web" data-dress="${dress}" data-code="${esc(p.code)}" hidden${off}${busy}></label>`;
+    const toggle = w.on
+      ? `<button class="btn btn-block" data-act="webSet" data-dress="${dress}" data-code="${esc(p.code)}" data-on="0"${off}${busy}>Take off the website</button>`
+      : `<button class="btn btn-primary btn-block" data-act="webSet" data-dress="${dress}" data-code="${esc(p.code)}" data-on="1"${off}${busy}${w.has_photo ? '' : ' disabled'}>Put on the website</button>`;
+    return `<section class="screen">${switcher('master')}
+      ${topBar(p.code, { back, sub: esc(p.title) })}
+      <section class="card stack tight" aria-label="Website">
+        <h2 class="section-title">Website · ${dress}</h2>
+        <p>${esc(w.label || '')}${stockNote}</p>
+        ${note}
+        ${photo}
+        ${w.has_photo ? '' : '<p class="small muted">Add a photo first.</p>'}
+        ${S.online ? '' : '<p class="small muted">Needs a connection.</p>'}
+        ${photoBtn}${toggle}
+        ${w.on && w.page_url ? `<a class="btn btn-block" href="${esc(w.page_url)}" target="_blank" rel="noopener">See it on the website</a>` : ''}
+      </section>
+      ${details}
+    </section>`;
+  }
+
+  async function webPhoto(dressId, code, file) {
+    if (!S.online) { toast('Adding a photo needs a connection.', true); return; }
+    S.ui.webBusy = true; render();
+    toast('Saving the photo…');
+    try {
+      const photo = await shrinkPhoto(file, 1600, 0.86);
+      const form = new FormData();
+      form.append('photo', photo, 'photo.jpg');
+      const r = await api(`/stock/api/products/${encodeURIComponent(dressId)}/photo`, { method: 'POST', form });
+      toast(r.status === 'PUBLISHED' ? `${dressId} is on the website now.` : 'Photo saved.');
+      S.piece[code] = S.piece[code] || {};
+      S.piece[code].note = '';
+    } catch (e) {
+      toast(e.message, true);
+    }
+    S.ui.webBusy = false;
+    await loadPiece(code);
+    render();
+  }
+
+  async function webSet(dressId, code, on) {
+    if (!S.online) { toast('This needs a connection.', true); return; }
+    S.ui.webBusy = true; render();
+    try {
+      const r = await api(`/stock/api/products/${encodeURIComponent(dressId)}/website`, { method: 'POST', json: { on } });
+      const cur = S.piece[code] || (S.piece[code] = {});
+      if (cur.data && r.website) cur.data.website = r.website;
+      cur.note = r.note || (on ? (r.website && r.website.status === 'SOLD_OUT' ? 'On the website, marked sold out because none are in stock.' : 'It is on the website now.') : 'It is off the website.');
+      toast(cur.note);
+    } catch (e) {
+      toast(e.message, true);
+    }
+    S.ui.webBusy = false;
+    render();
+  }
+
   // ── Master: exhibitions ───────────────────────────────────────────────
   SCREENS.exhibitions = () => {
     const list = S.exList.length ? S.exList : S.exhibitions;
@@ -1483,7 +1579,7 @@
         <label class="field"><span>Name</span><input type="text" name="name" required placeholder="e.g. Hilife Exhibition"></label>
         <div class="grid-2"><label class="field"><span>First day</span><input type="date" name="start"></label>
           <label class="field"><span>Last day</span><input type="date" name="end"></label></div>
-        <label class="field"><span>Stall fee, with GST (₹)</span><input type="number" inputmode="numeric" name="stall_fee_inr" min="0"></label>
+        <label class="field"><span>Stall fee (₹)</span><input type="number" inputmode="numeric" name="stall_fee_inr" min="0"></label>
         <button class="btn btn-primary btn-block" type="submit">Create exhibition</button>
         <button class="btn btn-quiet" type="button" data-act="toggleNewEx">Cancel</button></form>`
       : '<button class="btn btn-primary btn-block" data-act="toggleNewEx">New exhibition</button>';
@@ -1514,7 +1610,7 @@
         <div class="spread"><span>Stall fee</span><span class="price">${inr(-d.stall_fee_paise)}</span></div>
         <div class="spread" style="border-top:1px solid var(--line-soft);padding-top:10px"><strong>Left after cost and fee</strong>
           <strong class="price">${d.left_paise >= 0 ? '+' : ''}${inr(d.left_paise)}</strong></div>
-        <p class="small muted">Before staff, travel and GST.</p></div>` : '';
+        <p class="small muted">Before staff and travel.</p></div>` : '';
     const confirm = S.ui.confirmClose === id ? `<div class="confirm"><strong>Close ${esc(d.name)}?</strong>
         <p class="small">${stillOut ? `${count(stillOut, 'piece')} not scanned back will be marked missing.` : 'Every piece is back.'} Sales already saved stay counted.</p>
         <div class="row"><button class="btn btn-danger btn-small" data-act="closeEx" data-id="${id}">Close it</button>
@@ -1655,16 +1751,14 @@
       <form class="card stack" data-form="shop"><h2 class="section-title">On the customer's bill</h2>
         <label class="field"><span>Shop name</span><input type="text" name="name" value="${esc(shop.name || 'Rangoli Boutique')}"></label>
         <label class="field"><span>Address</span><input type="text" name="address" value="${esc(shop.address || '')}"></label>
-        <div class="grid-2"><label class="field"><span>GSTIN</span><input type="text" name="gstin" value="${esc(shop.gstin || '')}" autocapitalize="characters" maxlength="15"></label>
-          <label class="field"><span>Phone</span><input type="tel" name="phone" value="${esc(shop.phone || '')}"></label></div>
+        <label class="field"><span>Phone</span><input type="tel" name="phone" value="${esc(shop.phone || '')}"></label>
         <button class="btn btn-primary" type="submit">Save shop details</button></form>
       <section class="stack tight"><h2 class="section-title">Racks and rooms</h2>
         <div class="list">${places.map((l) => `<div class="item"><span class="what">${esc(l.name)}</span><span class="small muted">${l.kind === 'STORE' ? 'Store room' : 'Shop'}</span></div>`).join('')}</div>
         <form class="row" data-form="place"><input type="text" name="name" placeholder="e.g. Rack 4 · Sarees" class="grow" style="flex:1 1 12rem">
           <button class="btn" type="submit">Add</button></form></section>
       <section class="card soft stack"><h2 class="section-title">On the shop laptop</h2>
-        <p class="small"><strong>www.rangoli-boutique.com/stock/dashboard</strong> shows each month's profit and GST, suppliers, exhibitions and customers. It asks for the owner password too.</p>
-        <p class="small"><strong>www.rangoli-boutique.com/stock/print</strong> prints tags on the laptop's label printer, for phones without Bluetooth printing.</p></section>
+        <p class="small"><strong>www.rangoli-boutique.com/stock/dashboard</strong> shows each month's profit, sales, suppliers, exhibitions and customers. You can also change any piece or fix a sale there. It asks for the owner password too.</p></section>
       <section class="stack tight"><h2 class="section-title">This phone</h2>
         <p class="small muted">Stock list updated ${S.since ? esc(fmtDay(S.since, { day: 'numeric', month: 'short' }) + ' ' + fmtTime(S.since)) : 'never'} · ${count(Object.keys(S.pieces).length, 'piece')} known · ${count(S.outbox.length, 'change')} waiting</p>
         <button class="btn" data-act="fullSync">Update the stock list now</button>
@@ -1887,6 +1981,7 @@
   let savingBill = false;
   const ACT = {
     go: (d) => go(d.to),
+    webSet: (d) => webSet(d.dress, d.code, d.on === '1'),
     view: (d) => go(entryFor(d.to)),
     sync: () => syncNow({ home: true }),
     fullSync: () => { toast('Updating…'); syncNow({ full: true }).then(() => { render(); toast('Stock list updated.'); }); },
@@ -2061,21 +2156,8 @@
     tagsPrinted: () => {
       queue({ ref: newRef(), kind: 'tags', at: nowIso(), codes: S.tags.codes.slice() });
       S.tags.stage = 'done';
-      S.tags.via = 'bluetooth';
       save('tags');
       render();
-    },
-    sendToLaptop: async (d, el) => {
-      if (!S.online) { toast('Sending tags to the laptop needs a connection.', true); return; }
-      el.disabled = true;
-      try {
-        await api('/stock/api/print-jobs', { method: 'POST', json: { codes: S.tags.codes } });
-        S.tags.stage = 'done';
-        S.tags.via = 'laptop';
-        save('tags');
-        api('/stock/api/printer').then((p) => { S.printer = p; render(); }).catch(() => {});
-        render();
-      } catch (e) { toast(e.message, true); el.disabled = false; }
     },
     tagsDone: () => { S.tags = null; save('tags'); go('record'); },
     tagsToPhotos: () => { S.tags = null; save('tags'); go('photos'); },
@@ -2186,6 +2268,8 @@
       } catch (e) { toast(e.message, true); }
     },
     shop: async (form) => {
+      // No gstin field on the phone: the server only changes the keys it is
+      // sent, so the shop's GSTIN stays as it is.
       try {
         S.shop = await api('/stock/api/shop', { method: 'POST', json: Object.fromEntries(new FormData(form)) });
         save('shop'); toast('Shop details saved.'); render();
@@ -2223,24 +2307,16 @@
     save(parts[0]);
   }
 
-  function gstChips(key, items) {
-    items.forEach((i, n) => {
-      const chip = document.getElementById(`gst-${key}-${n}`);
-      if (chip) chip.hidden = gstRate(i.price) !== 18;
-    });
-  }
-
   function live() {
     const screen = route();
     if (screen === 'sale' && !S.sell.done) {
       const t = saleTotals(S.sell.items);
       const total = document.getElementById('sell-total');
       if (total) total.textContent = inr(t.total);
-      const line = document.getElementById('sell-gst');
+      const line = document.getElementById('sell-line');
       if (line) line.textContent = t.line;
       const button = document.getElementById('complete-sale');
       if (button) button.textContent = `Complete sale · ${inr(t.total)}`;
-      gstChips('sell', S.sell.items);
     }
     if (screen === 'exchange' && S.exch.bill && !S.exch.done) {
       const t = exchTotals();
@@ -2248,13 +2324,12 @@
       set('exch-label', t.label);
       set('exch-total', inr(Math.abs(t.diff)));
       set('exch-line', t.line);
-      gstChips('exch', S.exch.items);
     }
     if (screen === 'record' && S.bill) {
       S.bill.lines.forEach((line, n) => {
         const f = lineFigures(line);
         const notes = document.getElementById(`price-notes-${n}`);
-        if (notes) notes.innerHTML = priceNotes(f, n);
+        if (notes) { notes.innerHTML = priceNotes(f, n); notes.hidden = !notes.innerHTML; }
         const markups = document.getElementById(`markups-${n}`);
         if (markups) markups.innerHTML = markupButtons(f, n);
         const sum = document.getElementById(`sizesum-${n}`);
@@ -2318,6 +2393,7 @@
       el.value = '';
       if (el.dataset.file === 'bill') readBillPhoto(file);
       if (el.dataset.file === 'product') uploadProductPhoto(el.dataset.dress, file);
+      if (el.dataset.file === 'web') webPhoto(el.dataset.dress, el.dataset.code, file);
     }
   });
   // Keep a <details> open across redraws.
@@ -2348,7 +2424,7 @@
       html = lockScreen();
     } else {
       const m = /^exhibition-(\d+)$/.exec(name);
-      html = m ? exhibitionView(parseInt(m[1], 10)) : SCREENS[name]();
+      html = m ? exhibitionView(parseInt(m[1], 10)) : name.startsWith('piece-') ? pieceView(name.slice(6)) : SCREENS[name]();
     }
     const changed = name !== lastRoute;
     const focused = document.activeElement && document.activeElement.id;
@@ -2389,6 +2465,8 @@
       api('/stock/api/shop').then((d) => { S.shop = d; save('shop'); render(); }).catch(() => {});
     } else if (name === 'inventory') {
       loadInventory();
+    } else if (name.startsWith('piece-')) {
+      loadPiece(name.slice(6));
     } else if (name === 'master') {
       syncNow({ home: false });
       api('/stock/api/master').then((d) => { S.master = d; if (route() === 'master' && !busyTyping()) render(); }).catch(() => {});
@@ -2410,7 +2488,6 @@
     if (!S.online) return;
     if (view === 'master') { loadMasterData(name); return; }
     if (name === 'tags') {
-      api('/stock/api/printer').then((d) => { S.printer = d; if (route() === 'tags' && !busyTyping()) render(); }).catch(() => {});
       if (RP.supported && RP.settings.deviceId && RP.state.status === 'idle') RP.reconnect(); // the printer chosen before
     }
     syncNow({ home: true });

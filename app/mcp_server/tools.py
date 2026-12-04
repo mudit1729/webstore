@@ -36,7 +36,7 @@ PUBLIC_STATUSES = ("PUBLISHED", "SOLD_OUT")
 SERVER_INSTRUCTIONS = """\
 This is the catalogue of Rangoli Boutique, a women's clothing boutique in Hyderabad run by Poonam Jain.
 Every product has a code like D-1019 that is also its web page: https://www.rangoli-boutique.com/d/D-1019.
-Prices are whole rupees (INR), GST included, as shown to customers.
+Prices are whole rupees (INR), as shown to customers.
 
 Statuses: DRAFT (not on the website), PUBLISHED (on the website), HIDDEN (taken off the website),
 SOLD_OUT (still on the website, marked sold out).
@@ -54,7 +54,7 @@ class VariantIn(BaseModel):
 
 DressId = Annotated[str, Field(description='Product code, e.g. "D-1019" (a bare "1019" also works)')]
 Title = Annotated[str, Field(min_length=1, max_length=255, description='Short name shown on the website, e.g. "Pink kurti with pant"')]
-PriceInr = Annotated[int, Field(ge=1, le=MAX_PRICE_INR, description="Selling price in whole rupees, GST included")]
+PriceInr = Annotated[int, Field(ge=1, le=MAX_PRICE_INR, description="Selling price in whole rupees, as shown to customers")]
 
 
 # ── helpers ────────────────────────────────────────────────────────────
@@ -314,7 +314,7 @@ def register_tools(mcp: MCPServer, flask_app) -> None:
     def update_product(
         dress_id: DressId,
         title: Annotated[str | None, Field(min_length=1, max_length=255, description="New title")] = None,
-        price_inr: Annotated[int | None, Field(ge=1, le=MAX_PRICE_INR, description="New price in whole rupees, GST included")] = None,
+        price_inr: Annotated[int | None, Field(ge=1, le=MAX_PRICE_INR, description="New price in whole rupees, as shown to customers")] = None,
         description: Annotated[str | None, Field(max_length=5000, description="New description (replaces the old one)")] = None,
         categories: Annotated[list[str] | None, Field(max_length=MAX_LIST_ITEMS, description="New categories (replace the old list)")] = None,
         tags: Annotated[list[str] | None, Field(max_length=MAX_LIST_ITEMS, description="New tags (replace the old list)")] = None,

@@ -318,7 +318,7 @@ def test_sale_is_applied_once(ctx):
     assert first["ok"], first
     sale = first["sale"]
     assert sale["bill_no"].startswith("RB/") and sale["total_paise"] == 630_000
-    assert [i["gst_rate"] for i in sale["items"]] == [18, 5]
+    assert "gst_rate" not in sale["items"][0] and "gst_paise" not in sale
     assert sale["bill_url"].startswith(f"{BASE}/bill/")
 
     again = stock.apply_op(sale_op)
@@ -534,7 +534,7 @@ def test_api_flow_over_http(client, app):
     token = result["sale"]["bill_url"].rsplit("/", 1)[1]
     page = app.test_client().get(f"/bill/{token}")  # public, no sign-in
     assert page.status_code == 200
-    assert "36ABCDE1234F1Z5" in page.text and result["sale"]["bill_no"] in page.text
+    assert "36ABCDE1234F1Z5" not in page.text and "GST" not in page.text and result["sale"]["bill_no"] in page.text
     assert app.test_client().get("/bill/not-a-real-token").status_code == 404
 
     jobs = client.get("/stock/api/print-jobs").json["jobs"]

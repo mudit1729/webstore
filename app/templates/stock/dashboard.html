@@ -3,6 +3,43 @@
 <head>
 {% include "stock/_head.html" %}
 <title>Dashboard · Rangoli Stock</title>
+<style>
+/* Editors for pieces and bills (this page only; the phone app does not use them). */
+.editor { max-width: 60rem; }
+.editor .back, .back { align-self: flex-start; flex: none; width: auto; white-space: nowrap; }
+.editor-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(15rem, 100%), 1fr)); gap: 14px 16px; align-items: start; }
+.editor-grid .wide { grid-column: 1 / -1; }
+.hint { font-size: 14px; line-height: 20px; color: var(--muted); }
+.msg { font-weight: 500; }
+.msg.ok { color: var(--ok); }
+.msg.bad { color: var(--bad); }
+.confirm { padding: 14px 16px; border-radius: var(--radius); background: var(--bad-soft); display: flex; flex-direction: column; gap: 10px; }
+.linkbtn { background: none; border: 0; padding: 2px 0; font: inherit; color: var(--accent); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.linkbtn:focus-visible, tr[data-open]:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+tr[data-open] { cursor: pointer; }
+tr[data-open]:hover td { background: var(--hover); }
+.quiet-tag { font-size: 12px; line-height: 16px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 0 7px; white-space: nowrap; }
+.file-btn { position: relative; cursor: pointer; }
+.file-btn input { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; }
+.file-btn:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
+.photo-box { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
+.photo-box img { width: 120px; height: 150px; object-fit: cover; border-radius: var(--radius); border: 1px solid var(--line-soft); background: var(--tray); }
+.photo-none { width: 120px; height: 150px; display: flex; align-items: center; justify-content: center; text-align: center; border-radius: var(--radius); background: var(--tray); color: var(--muted); font-size: 14px; padding: 8px; }
+.history { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; }
+.history li { padding: 8px 0; border-top: 1px solid var(--line-soft); }
+.history li:first-child { border-top: 0; }
+.history .when { font-size: 13px; color: var(--muted); }
+.lines { display: flex; flex-direction: column; }
+.line { display: grid; grid-template-columns: minmax(0, 1fr) 9rem auto; gap: 8px 14px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line-soft); }
+.line:first-child { border-top: 0; }
+.line.off .line-name { text-decoration: line-through; color: var(--muted); }
+.line-name { min-width: 0; display: flex; flex-direction: column; }
+.check { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; cursor: pointer; }
+.check input { width: 18px; height: 18px; }
+.row-muted td { color: var(--muted); }
+.tag-cancelled { font-size: 13px; font-weight: 600; color: var(--bad); }
+@media (max-width: 760px) { .line { grid-template-columns: minmax(0, 1fr) 8rem; } .line .check { grid-column: 1 / -1; } }
+</style>
 </head>
 <body class="page-dash">
 <header class="dash-bar">
@@ -12,6 +49,7 @@
       <nav aria-label="Sections" class="dash-nav" id="nav">
         <a href="#overview" data-view="overview">Overview</a>
         <a href="#pieces" data-view="pieces">Pieces</a>
+        <a href="#sales" data-view="sales">Sales</a>
         <a href="#suppliers" data-view="suppliers">Suppliers</a>
         <a href="#exhibitions" data-view="exhibitions">Exhibitions</a>
         <a href="#customers" data-view="customers">Customers</a>
@@ -20,7 +58,6 @@
     <div class="row">
       <label for="month" class="small muted" id="month-label">Month</label>
       <select id="month" class="month-pick"></select>
-      <a class="btn btn-small" href="/stock/print">Print station</a>
       <button class="btn btn-small" type="button" id="lock">Lock</button>
     </div>
   </div>

@@ -95,6 +95,9 @@ class Sale(db.Model):
     # An exchange is a bill of its own: the pieces brought back (at minus their
     # price on the earlier bill) and the pieces taken instead.
     exchange_of_id = db.Column(db.Integer, db.ForeignKey("stock_sales.id"), nullable=True, index=True)
+    # A cancelled sale keeps its bill number (no gaps in the numbering) and its
+    # lines, but counts nowhere: its pieces went back into stock.
+    cancelled_at = db.Column(db.DateTime(timezone=True), nullable=True)
     created_at = db.Column(db.DateTime(timezone=True), default=_now)
 
     items = db.relationship(
@@ -203,6 +206,25 @@ class PrintJob(db.Model):
     status = db.Column(db.String(10), nullable=False, default="PENDING", index=True)  # PENDING, PRINTED
     created_at = db.Column(db.DateTime(timezone=True), default=_now)
     printed_at = db.Column(db.DateTime(timezone=True))
+
+
+class StockEdit(db.Model):
+    """A change the owner made by hand on the laptop, to a piece or to a saved
+    sale, kept as plain lines ("Price: ₹3,800 → ₹3,500") so anyone can read
+    what changed and when. A removed piece keeps its code here, which also
+    tells the phones to forget it."""
+
+    __tablename__ = "stock_edits"
+
+    id = db.Column(db.Integer, primary_key=True)
+    at = db.Column(db.DateTime(timezone=True), nullable=False, default=_now, index=True)
+    kind = db.Column(db.String(20), nullable=False)  # PIECE, DESIGN, PIECE_REMOVED, SALE, SALE_CANCELLED
+    code = db.Column(db.String(20), nullable=False, default="", index=True)
+    piece_id = db.Column(db.Integer, nullable=True, index=True)  # no foreign key: a removed piece is gone
+    sale_id = db.Column(db.Integer, db.ForeignKey("stock_sales.id"), nullable=True, index=True)
+    changes = db.Column(db.JSON, nullable=False, default=list)
+
+    KINDS = {"PIECE", "DESIGN", "PIECE_REMOVED", "SALE", "SALE_CANCELLED"}
 
 
 class AppliedOp(db.Model):

@@ -9,9 +9,9 @@ The app has three views, switched at the top of every screen:
 
 | View | Who | What it does |
 |---|---|---|
-| **Stock in** (mehendi green) | Workers | 1. Photo of a supplier bill → Gemini reads the items. 2. Check each item: the tag name, cost, price and sizes. **MU 50%**, **MU 100%** and **MU 200%** set the selling price to the cost plus that markup, rounded up to ₹100. Every piece needs a size (Free size if it has none), because the size prints on the tag. Pick the supplier from the shop's list (the name read from the bill is picked already, and "Someone else" adds a new one). Stock in doesn't ask where the pieces go: they start on the shop's first rack, and a stock count moves them. 3. Print the tags (40 × 30 mm, or 50 × 25 mm) on a Bluetooth label printer, or send them to the shop laptop. Each piece gets a code like `D-1020-3`. Website photos are also here |
-| **Sale** (kumkum red) | Workers | Pick where the sale happens: **Home**, or an exhibition that is on now (a new show is added in Master). Scan tags (Bluetooth scanner, camera or typing), change a price, take the customer's name, WhatsApp number and payment (name and number are optional), complete the sale. The number starts at +91; NRI customers' numbers take their country code (+1, +44, +971, +65, +61). The WhatsApp message is the bill itself: a greeting by name, the bill number and date, each piece with its size and price, the total and how it was paid. It leaves out GST and the link to the GST bill page (staff can still open that page from the sale). **Exchange**, next to Sale: scan a piece the customer brought back and its bill opens (or type the bill number, their number or name), tick what came back, scan what they take instead. The exchange gets its own bill number; the customer pays the difference by card, Google Pay or cash, or gets it back in cash or Google Pay, or it is an even exchange. No time limit. Pieces that come back go back into stock where the exchange happened |
-| **Master** (neel blue) | Owner only | Today's sales, stock at cost and margin; inventory search; exhibitions (stall fee, pieces out and back, what is left after the fee; closing a show marks unreturned pieces missing); count stock (pieces not found on a rack are marked missing, pieces found there move there; pieces that reached the rack after the count began are left alone); profit and GST on the laptop dashboard; shop settings (name, address, GSTIN, racks and rooms) |
+| **Stock in** (mehendi green) | Workers | 1. Photo of a supplier bill → Gemini reads the items. 2. Check each item: the tag name, cost, price and sizes. **MU 50%**, **MU 100%** and **MU 200%** set the selling price to the cost plus that markup, rounded up to ₹100. Every piece needs a size (Free size if it has none), because the size prints on the tag. Pick the supplier from the shop's list (the name read from the bill is picked already, and "Someone else" adds a new one). Stock in doesn't ask where the pieces go: they start on the shop's first rack, and a stock count moves them. 3. Print the tags (40 × 30 mm, or 50 × 25 mm) on a Bluetooth label printer. Each piece gets a code like `D-1020-3`. Website photos are also here |
+| **Sale** (kumkum red) | Workers | Pick where the sale happens: **Home**, or an exhibition that is on now (a new show is added in Master). Scan tags (Bluetooth scanner, camera or typing), change a price, take the customer's name, phone number and payment (name and number are optional), complete the sale. The number starts at +91; NRI customers' numbers take their country code (+1, +44, +971, +65, +61). After the sale, two buttons send the bill: **on WhatsApp** or **as a text message**. The message is the bill itself: a greeting by name, the bill number and date, each piece with its size and price, the total and how it was paid. There is no GST anywhere in the app. **Exchange**, next to Sale: scan a piece the customer brought back and its bill opens (or type the bill number, their number or name), tick what came back, scan what they take instead. The exchange gets its own bill number; the customer pays the difference by card, Google Pay or cash, or gets it back in cash or Google Pay, or it is an even exchange. No time limit. Pieces that come back go back into stock where the exchange happened |
+| **Master** (neel blue) | Owner only | Today's sales, stock at cost and margin; inventory search; exhibitions (stall fee, pieces out and back, what is left after the fee; closing a show marks unreturned pieces missing); count stock (pieces not found on a rack are marked missing, pieces found there move there; pieces that reached the rack after the count began are left alone); inventory: tap a piece to see it and put its design on the website or take it off (with its photo); profit on the laptop dashboard; shop settings (name, address, racks and rooms) |
 
 **Suppliers.** The 14 suppliers on the shop's FY 2026-27 purchase sheet
 (Apr–Oct 2026) are loaded by migration `e5f6a7b8c9d0`, with their GSTINs and
@@ -64,8 +64,7 @@ Deploying runs `flask db upgrade`, which adds the stock tables
    tag's barcode inside the white frame, a hand's length from the phone. Chrome
    on Android reads it with the phone's own barcode reader; iPhones use the
    app's (`scan.js`), which also works with no signal.
-5. Shop settings (in Master): fill in the address and GSTIN so they appear on
-   bills.
+5. Shop settings (in Master): fill in the address so it appears on bills.
 
 ## Printing tags from the phone (Bluetooth)
 
@@ -90,7 +89,7 @@ that understands TSPL (most cheap 2-inch thermal label printers do).
 - **Mac or PC:** Chrome works too; no pairing in the computer's Bluetooth
   settings is needed.
 - **iPhone:** Safari and Chrome on iPhone have no Web Bluetooth. Open the app
-  in the free **Bluefy** browser instead, or use **Send to the shop laptop**.
+  in the free **Bluefy** browser instead.
 - Use **Print a test tag** first. If the tag comes out black, tick **Flip the
   colours**; if it prints upside down, tick **Turn tags around**; if it is faint,
   raise **Darkness**. A 300 dpi printer needs **Printer resolution** changed.
@@ -100,13 +99,8 @@ that understands TSPL (most cheap 2-inch thermal label printers do).
 
 ## On the shop laptop
 
-The laptop print station is the fallback when there is no Bluetooth printer.
-
-1. Install the label printer's driver and set the paper to 50 × 25 mm.
-2. Open `www.rangoli-boutique.com/stock/print`, sign in, and leave it open.
-3. When tags arrive, press **Print**: margins none, scale 100%.
-4. To print without the print window, start Chrome with `--kiosk-printing`, make
-   the label printer the default printer and tick **Print new tags automatically**.
+Tags print from the phone only. The old laptop print page (`/stock/print`) is
+no longer linked from the app or the dashboard.
 
 ## The owner's dashboard
 
@@ -117,20 +111,21 @@ works on a phone.
 
 | Tab | What it shows |
 |---|---|
-| Overview | For the chosen month: profit, sales (with how many were exchanges), stock at cost at the start and end of the month, pieces unsold for 90+ days, how the profit adds up, GST on sales split 5% / 18% less the credit from that month's supplier bills, the oldest unsold pieces, suppliers and where the sales came from |
-| Pieces | Every piece, searchable by code, name, supplier or size, filtered by status and place |
+| Overview | For the chosen month: profit, sales (with how many were exchanges), stock at cost at the start and end of the month, pieces unsold for 90+ days, how the profit adds up (sales − cost of what sold − stall fees − other costs), the oldest unsold pieces, suppliers and where the sales came from |
+| Pieces | Every piece, searchable by code, name, supplier or size, filtered by status and place. Click a piece to change anything about it: the name (for every piece of the design), size, selling price, cost, supplier (for every piece on that supplier bill), the day it came in, where it is, In stock or Missing. Ask for a new tag (it shows under Print tags on the phone), see every change made, put the design on the website or take it off, add or change its photo and the words on the website. A piece added by mistake that was never on a bill can be removed |
 | Suppliers | Per supplier: bills, pieces bought and sold, what was paid and the margin on what sold |
 | Exhibitions | Per show: pieces taken, sold, still out or missing, sales, stall fee and what is left after the fee |
-| Customers | Customers by WhatsApp number (with the country code for numbers from abroad): the name given at their latest sale, bills, pieces, spend, first and last bill |
+| Sales | Every bill, newest first, searchable by bill number, tag code, name or phone. Open one to change the customer's name and number, how they paid, where it was sold or a piece's price, take a piece off (it goes back into stock where it was) or add one. **Cancel this bill** keeps its number, marks it cancelled, puts its pieces back into stock and takes it out of every figure. An exchange bill only lets the name and number change; a bill with a piece exchanged later can't be cancelled. After a change, send the corrected bill on WhatsApp or as a text message |
+| Customers | Customers by phone number (with the country code for numbers from abroad): the name given at their latest sale, bills, pieces, spend, first and last bill |
 
 - Staff and rent are not in the app, so each month's **Staff and tailoring**
   and **Rent, electricity, other** are typed in on the Overview. Until both
   are added, the profit says "so far".
 - A show's stall fee counts in the month it starts.
-- GST credit counts only supplier bills added in the app, by bill date.
 - **Sales for the accountant (CSV)** lists each piece sold that month with its
-  bill number, HSN, GST rate, value before GST and GST. **Purchase bills (CSV)**
-  lists that month's supplier bills with GSTIN, value and GST.
+  bill number, price, cost and profit; a cancelled bill is one line saying
+  Cancelled, so the numbers have no gaps. **Purchase bills (CSV)** lists that
+  month's supplier bills with their value. Neither has GST.
 - Stock on a past day is worked out from when each piece was received, sold,
   brought back or marked missing.
 - An exchange is not counted as a new bill: a piece brought back takes one off
@@ -143,11 +138,26 @@ works on a phone.
 ## How the pieces fit
 
 - `stock_pieces`: one row per physical piece, with its code, size, cost
-  before GST, price with GST, status (`IN_STOCK`, `SOLD`, `MISSING`) and place.
+  (as typed in Stock in), selling price, status (`IN_STOCK`, `SOLD`, `MISSING`) and place.
 - `stock_sales` and `stock_sale_items`: each sale with the customer's name and
-  WhatsApp number (both may be empty), its bill number
-  (`RB/26-27/0001`, numbered per financial year) and the GST on each piece:
-  5% when the piece is ₹2,500 or less before GST, 18% above.
+  phone number (both may be empty) and its bill number (`RB/26-27/0001`,
+  numbered per financial year). The server still stores a GST split for each
+  line in case it is ever needed, but nothing shows it.
+- Laptop changes (migration `b8c9d0e1f2a3`): `stock_sales.cancelled_at` marks a
+  cancelled bill, which every report, the home figures, exhibitions, customers
+  and the Exchange search leave out. `stock_edits` records every change made on
+  the laptop in plain words (kinds `PIECE`, `DESIGN`, `SALE`, `SALE_CANCELLED`,
+  `PIECE_REMOVED`). A piece taken off a bill, or on a cancelled bill, goes back
+  to the rack it was sold from and its `SOLD` move is deleted, as if it was
+  never sold (the shop's first rack when that exhibition has closed). A removed
+  piece is deleted with its moves; the phones drop it on their next sync from
+  the `removed` list in `/stock/api/sync`.
+- The website: a design shows on rangoli-boutique.com when its status is
+  `PUBLISHED` (or `SOLD_OUT`, shown as sold out). It goes on by itself once it
+  has a photo and a printed tag, or by hand from the inventory on the phone or
+  the laptop (`POST /stock/api/products/<dress_id>/website`, needs a photo).
+  Taken off by hand it stays off. Its price on the website is the lowest
+  price of its pieces in stock.
 - Exchanges (migration `a7b8c9d0e1f2`): an exchange is a new sale with
   `exchange_of_id` pointing at the earlier bill. Each piece brought back is a
   line with a negative amount and `returned_item_id` pointing at the line it

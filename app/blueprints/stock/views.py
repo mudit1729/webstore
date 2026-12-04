@@ -35,9 +35,11 @@ from sqlalchemy.exc import DataError, IntegrityError
 
 from app.blueprints.stock import stock_bp
 from app.extensions import db
+from app.models.image import Image as ProductImage
 from app.models.product import Product
 from app.models.settings import Settings
 from app.models.stock import Exhibition, PrintJob, Sale, SupplierBill
+from app.services import stock_edits as edits
 from app.services import stock_reports as reports
 from app.services import stock_service as stock
 from app.services.bill_reader import BillReadError, read_bill
@@ -690,3 +692,69 @@ def api_report_exhibitions():
 @owner_api
 def api_report_customers():
     return jsonify(reports.customers())
+
+
+# ── laptop: change a piece, put a design on the website, fix a sale ─────
+@stock_bp.route("/stock/api/pieces/<code>", methods=["GET", "POST"])
+@owner_api
+def api_piece(code):
+    if request.method == "POST":
+        return jsonify(edits.edit_piece(code, _json()))
+    return jsonify(edits.piece_detail(code))
+
+
+@stock_bp.route("/stock/api/pieces/<code>/remove", methods=["POST"])
+@owner_api
+def api_remove_piece(code):
+    return jsonify(edits.remove_piece(code))
+
+
+@stock_bp.route("/stock/api/products/<dress_id>/website", methods=["POST"])
+@owner_api
+def api_product_website(dress_id):
+    return jsonify(edits.set_on_website(dress_id, bool(_json().get("on"))))
+
+
+@stock_bp.route("/stock/api/products/<dress_id>/photo", methods=["GET"])
+@api
+def api_product_photo_file(dress_id):
+    """The design's photo for the app, even before it is on the website."""
+    product = Product.query.filter_by(dress_id=dress_id.strip().upper()).first()
+    image = None
+    if product is not None:
+        image = (
+            product.images.filter_by(type="ORIGINAL", status="READY")
+            .filter(ProductImage.image_data.isnot(None))
+            .order_by(ProductImage.version.desc())
+            .first()
+        )
+    if image is None:
+        abort(404)
+    response = Response(image.image_data, mimetype="image/jpeg")
+    response.headers["Cache-Control"] = "private, max-age=86400"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+@stock_bp.route("/stock/api/sales")
+@owner_api
+def api_sales():
+    return jsonify(edits.sales_list(request.args.get("q", "")))
+
+
+@stock_bp.route("/stock/api/sales/<int:sale_id>")
+@owner_api
+def api_sale(sale_id):
+    return jsonify(edits.sale_detail(sale_id))
+
+
+@stock_bp.route("/stock/api/sales/<int:sale_id>/fix", methods=["POST"])
+@owner_api
+def api_fix_sale(sale_id):
+    return jsonify(edits.fix_sale(sale_id, _json()))
+
+
+@stock_bp.route("/stock/api/sales/<int:sale_id>/cancel", methods=["POST"])
+@owner_api
+def api_cancel_sale(sale_id):
+    return jsonify(edits.cancel_sale(sale_id))

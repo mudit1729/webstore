@@ -101,7 +101,7 @@ def test_october_profit_and_gst(ctx):
 
     cost = 209_500 * 2 + 90_000
     assert r["cost_paise"] == cost
-    assert r["margin_paise"] == r["sales_paise"] - gst - cost
+    assert r["margin_paise"] == r["sales_paise"] - cost
     assert r["stall_fees_paise"] == 1_000_000
     assert r["costs"] == {"staff": None, "rent": None} and not r["costs_complete"]
     assert r["profit_paise"] == r["margin_paise"] - 1_000_000
@@ -179,10 +179,10 @@ def test_suppliers_pieces_customers(ctx):
 def test_csv_files(ctx):
     rows = list(csv.reader(io.StringIO(reports.sales_csv("2026-10").lstrip("﻿"))))
     assert rows[0][0] == "Bill no" and len(rows) == 4  # header + 3 pieces
-    assert {r[11] for r in rows[1:]} == {"Home", "Hilife"}
+    assert {r[4] for r in rows[1:]} == {"Home", "Hilife"}
     assert sum(float(r[9]) for r in rows[1:]) == 9100.0
     purchases = list(csv.reader(io.StringIO(reports.purchases_csv("2026-10").lstrip("﻿"))))
-    assert purchases[1][:5] == ["Manya Fashions", "24ABCDE1234F1Z5", "405", "2026-10-03", "6"]
+    assert purchases[1][:4] == ["Manya Fashions", "405", "2026-10-03", "6"]
     assert reports._text("=HYPERLINK()") == "'=HYPERLINK()"
 
 
