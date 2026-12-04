@@ -9,7 +9,7 @@ The app has three views, switched at the top of every screen:
 
 | View | Who | What it does |
 |---|---|---|
-| **Stock in** (mehendi green) | Workers | 1. Photo of a supplier bill → Gemini reads the items. 2. Check each item: the tag name, price and sizes (a suggested price is shown; costs and margins are not). Pick the supplier from the shop's list (the name read from the bill is picked already, and "Someone else" adds a new one). Stock in doesn't ask where the pieces go: they start on the shop's first rack, and a stock count moves them. 3. Print the 50 × 25 mm tags on a Bluetooth label printer, or send them to the shop laptop. Each piece gets a code like `D-1020-3`. Website photos are also here |
+| **Stock in** (mehendi green) | Workers | 1. Photo of a supplier bill → Gemini reads the items. 2. Check each item: the tag name, cost, price and sizes. **MU 50%**, **MU 100%** and **MU 200%** set the selling price to the cost plus that markup, rounded up to ₹100. Pick the supplier from the shop's list (the name read from the bill is picked already, and "Someone else" adds a new one). Stock in doesn't ask where the pieces go: they start on the shop's first rack, and a stock count moves them. 3. Print the tags (40 × 30 mm, or 50 × 25 mm) on a Bluetooth label printer, or send them to the shop laptop. Each piece gets a code like `D-1020-3`. Website photos are also here |
 | **Sale** (kumkum red) | Workers | Scan tags (Bluetooth scanner, camera or typing), change a price, take the WhatsApp number and payment, complete the sale. The customer gets a GST bill link on WhatsApp |
 | **Master** (neel blue) | Owner only | Today's sales, stock at cost and margin; inventory search; exhibitions (stall fee, pieces out and back, what is left after the fee; closing a show marks unreturned pieces missing); count stock (pieces not found on a rack are marked missing, pieces found there move there; pieces that reached the rack after the count began are left alone); profit and GST on the laptop dashboard; shop settings (name, address, GSTIN, racks and rooms) |
 
@@ -64,12 +64,23 @@ Deploying runs `flask db upgrade`, which adds the stock tables
 
 ## Printing tags from the phone (Bluetooth)
 
-Stock in's last step prints straight to a Bluetooth Low Energy label printer
-that understands TSPL (most cheap 2-inch thermal label printers do), loaded with
-50 × 25 mm labels.
+Stock in's last step prints straight to a Bluetooth Low Energy label printer:
+the shop's **Phomemo M110** (it shows up as `M110-…`), or any label printer
+that understands TSPL (most cheap 2-inch thermal label printers do).
 
+- **Printer settings** on the tags screen: **Label size** is 40 × 30 mm (the
+  shop's rolls) or 50 × 25 mm. **Printer make** is worked out from the
+  printer's name: Phomemo printers (M110, M220…) get Phomemo's own commands,
+  everything else gets TSPL. The 40 × 30 mm tag also carries the shop's
+  Instagram, @rangoli.poonam, under RANGOLI.
+- A Phomemo printer talks to one device at a time. Close the Phomemo app on
+  any phone before connecting from Rangoli Stock.
+- If a Phomemo printer ever stops printing and its light says it is waiting
+  for data, switch it off and on: it is holding half a tag.
 - **Android:** use Chrome. Tap **Connect** on the tags screen and pick the
   printer; the phone remembers it.
+- **Mac or PC:** Chrome works too; no pairing in the computer's Bluetooth
+  settings is needed.
 - **iPhone:** Safari and Chrome on iPhone have no Web Bluetooth. Open the app
   in the free **Bluefy** browser instead, or use **Send to the shop laptop**.
 - Use **Print a test tag** first. If the tag comes out black, tick **Flip the

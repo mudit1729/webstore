@@ -51,8 +51,10 @@
   // GST on clothing: 5% when the piece is ₹2,500 or less before GST, else 18%.
   const gstRate = (paise) => (paise * 100 <= 250000 * 105 ? 5 : 18);
   const gstPart = (paise, rate) => paise - Math.round((paise * 100) / (100 + rate));
-  // Same as the server's suggest_price: about 1.8 × cost, rounded up to ₹100.
-  const suggestPrice = (costPaise) => Math.ceil((costPaise * 1.8) / 10000) * 10000;
+  // The markup buttons under a selling price: cost before GST plus 50%, 100%
+  // or 200%, rounded up to ₹100.
+  const MARKUPS = [50, 100, 200];
+  const markupPrice = (costPaise, pct) => Math.ceil((costPaise * (100 + pct)) / 1000000) * 10000;
   const count = (n, one, many) => `${(n || 0).toLocaleString('en-IN')} ${n === 1 ? one : (many || one + 's')}`;
   const newRef = () => {
     if (window.crypto && crypto.randomUUID) return crypto.randomUUID().replace(/-/g, '');
@@ -138,6 +140,10 @@
   const showByLocation = (id) => S.exhibitions.find((e) => e.location_id === id);
   const pieceLine = (p) => [p.t, p.s ? `size ${p.s}` : ''].filter(Boolean).join(' · ');
   const labelFor = (p) => ({ code: p.c, title: p.t, size: p.s, price_paise: p.p });
+  const labelSize = () => {
+    const L = (RP.labels || {})[RP.settings.label] || { w: 40, h: 30 };
+    return `${L.w} × ${L.h} mm`;
+  };
 
   // ── the owner's lock on Master ────────────────────────────────────────
   const OWNER_IDLE = 10 * 60e3;
@@ -595,12 +601,16 @@
 
   function priceNotes(f, n) {
     const chip = `<span class="gst ${f.price && f.rate === 18 ? 'high' : ''}">${f.price ? (f.rate === 18 ? 'Above ₹2,500: 18% GST' : '₹2,500 or less: 5% GST') : 'GST comes from the price'}</span>`;
-    const suggested = f.cost ? suggestPrice(f.cost) : 0;
-    let extra = '';
-    if (f.price && f.cost && f.taxable < f.cost) extra = '<span class="small error">Less than the cost</span>';
-    else if (suggested && suggested !== f.price) extra = `<button type="button" class="link-btn" data-act="useSuggested" data-line="${n}">Suggested ${inr(suggested)} · use it</button>`;
-    else if (suggested) extra = '<span class="small muted">The suggested price</span>';
-    return chip + extra;
+    const low = f.price && f.cost && f.taxable < f.cost ? '<span class="small error">Less than the cost</span>' : '';
+    return chip + low;
+  }
+
+  // MU = markup on the cost. A button is lit when the price is that markup.
+  function markupButtons(f, n) {
+    return MARKUPS.map((pct) => {
+      const price = f.cost ? markupPrice(f.cost, pct) : 0;
+      return `<button type="button" data-act="markup" data-line="${n}" data-pct="${pct}" aria-pressed="${!!price && price === f.price}" aria-label="Markup ${pct}%${price ? ': ' + inr(price) : ''}"${price ? '' : ' disabled'}>MU ${pct}%</button>`;
+    }).join('');
   }
 
   function sizeLabel(f) {
@@ -677,6 +687,7 @@
         </div>
         <label class="field"><span>Name on the tag</span><input type="text" value="${esc(line.title)}" maxlength="60" placeholder="e.g. Salwar suit" data-bind="bill.lines.${n}.title"></label>
         <label class="field"><span>Selling price, with GST (₹)</span><input class="price-input" type="number" inputmode="numeric" min="1" value="${esc(line.price_inr)}" data-bind="bill.lines.${n}.price_inr"></label>
+        <div class="segmented markups" id="markups-${n}" role="group" aria-label="Markup on the cost">${markupButtons(f, n)}</div>
         <div class="row" id="price-notes-${n}">${priceNotes(f, n)}</div>
         <div class="stack tight"><div class="spread"><span class="field-label">Sizes</span><span class="small" id="sizesum-${n}">${sizeLabel(f)}</span></div>
           <div class="sizes">${sizes}</div></div>
@@ -735,6 +746,13 @@
       ${st.status === 'printing' ? `<div class="progress"><span style="width:${Math.round((st.done / Math.max(1, st.total)) * 100)}%"></span></div>` : ''}
       <details data-keep="printerSettings"${S.ui.printerSettings ? ' open' : ''}><summary class="small muted">Printer settings</summary>
         <div class="stack tight" style="margin-top:10px">
+          <label class="field"><span>Label size</span><select data-printer="label">
+            <option value="40x30"${s.label === '40x30' ? ' selected' : ''}>40 × 30 mm</option>
+            <option value="50x25"${s.label === '50x25' ? ' selected' : ''}>50 × 25 mm</option></select></label>
+          <label class="field"><span>Printer make</span><select data-printer="lang">
+            <option value="auto"${s.lang !== 'phomemo' && s.lang !== 'tspl' ? ' selected' : ''}>Work it out from the name${st.name && RP.language ? ` (${RP.language() === 'phomemo' ? 'Phomemo' : 'other'})` : ''}</option>
+            <option value="phomemo"${s.lang === 'phomemo' ? ' selected' : ''}>Phomemo (M110, M220…)</option>
+            <option value="tspl"${s.lang === 'tspl' ? ' selected' : ''}>Other label printer (TSPL)</option></select></label>
           <label class="field"><span>Printer resolution</span><select data-printer="dpi">
             <option value="203"${s.dpi === 203 ? ' selected' : ''}>203 dpi (most label printers)</option>
             <option value="300"${s.dpi === 300 ? ' selected' : ''}>300 dpi</option></select></label>
@@ -743,7 +761,7 @@
           <label class="field"><span>Darkness, 1 to 15</span><input type="number" inputmode="numeric" min="1" max="15" value="${esc(s.darkness)}" data-printer="darkness"></label>
           <div class="row"><button class="btn btn-small" data-act="testPrint"${busy ? ' disabled' : ''}>Print a test tag</button>
             ${st.name ? '<button class="btn btn-quiet btn-small" data-act="forgetPrinter">Forget this printer</button>' : ''}</div>
-          <p class="small muted">Works with Bluetooth Low Energy label printers that understand TSPL, loaded with 50 × 25 mm labels.</p>
+          <p class="small muted">Works with Phomemo label printers and with Bluetooth Low Energy label printers that understand TSPL.</p>
         </div></details>
     </section>`;
   }
@@ -783,7 +801,7 @@
     }
     return `
       <section class="tag-stage" aria-label="Tag preview">${stage}
-        <span class="small muted">What prints · 50 × 25 mm${p ? ` · ${RP.settings.dpi} dpi` : ''}</span></section>
+        <span class="small muted">What prints · ${p ? `${esc(labelSize())} · ${RP.settings.dpi} dpi` : '50 × 25 mm'}</span></section>
       <section class="stack tight"><div class="spread"><h2 class="section-title">${count(n, 'tag')} · tap one to see it</h2>
         <button class="link-btn" data-act="clearTags">Clear the list</button></div>
         <div class="tag-chips">${chips}</div></section>
@@ -1562,10 +1580,11 @@
     },
     addLine: () => { S.bill.lines.push(blankLine()); save('bill'); render(); },
     dropLine: (d) => { S.bill.lines.splice(parseInt(d.line, 10), 1); save('bill'); render(); },
-    useSuggested: (d) => {
+    markup: (d) => {
       const line = S.bill.lines[parseInt(d.line, 10)];
       const f = lineFigures(line);
-      if (f.cost) { line.price_inr = String(suggestPrice(f.cost) / 100); save('bill'); render(); }
+      const pct = parseInt(d.pct, 10);
+      if (f.cost && MARKUPS.includes(pct)) { line.price_inr = String(markupPrice(f.cost, pct) / 100); save('bill'); render(); }
     },
     size: (d) => {
       const line = S.bill.lines[parseInt(d.line, 10)];
@@ -1824,6 +1843,8 @@
         const f = lineFigures(line);
         const notes = document.getElementById(`price-notes-${n}`);
         if (notes) notes.innerHTML = priceNotes(f, n);
+        const markups = document.getElementById(`markups-${n}`);
+        if (markups) markups.innerHTML = markupButtons(f, n);
         const sum = document.getElementById(`sizesum-${n}`);
         if (sum) sum.innerHTML = sizeLabel(f);
       });
@@ -1867,6 +1888,7 @@
       const key = el.dataset.printer;
       if (el.type === 'checkbox') RP.settings[key] = el.checked;
       else if (key === 'darkness') RP.settings[key] = Math.max(1, Math.min(15, parseInt(el.value, 10) || 8));
+      else if (key === 'label' || key === 'lang') RP.settings[key] = el.value;
       else RP.settings[key] = parseInt(el.value, 10) || 203;
       RP.saveSettings();
       el.blur();
