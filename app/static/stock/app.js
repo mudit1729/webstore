@@ -460,13 +460,17 @@
     return `<ol class="steps" aria-label="Steps">${names.map((name, i) => `<li class="${i < current ? 'done' : ''}"${i === current - 1 ? ' aria-current="step"' : ''}><span></span>${name}</li>`).join('')}</ol>`;
   }
 
+  // Every phone with a camera can scan tags: Chrome on Android with its own
+  // barcode reader, iPhones with scan.js.
+  const hasCamera = () => !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+  const cameraButton = () => (hasCamera()
+    ? `<button type="button" class="icon-btn" data-act="camera" aria-label="Scan with the camera">${ICON.camera}</button>` : '');
+
   function scanBox(placeholder, big) {
-    const camera = 'BarcodeDetector' in window
-      ? `<button type="button" class="icon-btn" data-act="camera" aria-label="Scan with the camera">${ICON.camera}</button>` : '';
     return `<form class="scan${big ? ' big' : ''}" data-form="scan" autocomplete="off">
       <input id="scan-input" type="text" inputmode="text" enterkeyhint="go" autocapitalize="characters" spellcheck="false"
         placeholder="${esc(placeholder || 'Scan a tag, or type its code')}" aria-label="Tag code">
-      ${camera}
+      ${cameraButton()}
     </form>`;
   }
 
@@ -1140,13 +1144,12 @@
   SCREENS.inventory = () => {
     const inv = S.inv;
     const statuses = [['IN_STOCK', 'In stock'], ['SOLD', 'Sold'], ['MISSING', 'Missing'], ['', 'All']];
-    const camera = 'BarcodeDetector' in window ? `<button type="button" class="icon-btn" data-act="camera" aria-label="Scan with the camera">${ICON.camera}</button>` : '';
     return `<section class="screen">
       ${switcher('master')}
       ${topBar('Inventory', { back: 'master', sub: `<span id="inv-sub">${esc(invSub())}</span>` })}
       <form class="scan" data-form="inv" role="search" autocomplete="off">
         <input id="inv-q" type="search" value="${esc(inv.q)}" placeholder="Code, name, size or supplier" aria-label="Search pieces" autocapitalize="off" spellcheck="false" enterkeyhint="search">
-        ${camera}</form>
+        ${cameraButton()}</form>
       <div class="picks" role="group" aria-label="Show">${statuses.map(([id, label]) => `<button class="pick" data-act="invStatus" data-id="${id}" aria-pressed="${inv.status === id}">${label}</button>`).join('')}</div>
       <div id="inv-results" class="stack tight">${invResults()}</div>
     </section>`;
@@ -1444,10 +1447,43 @@
     }
   });
 
+  /**
+   * A function that reads the tag codes in the camera's current picture: the
+   * phone's own barcode reader where it has one (Chrome on Android), else
+   * scan.js (iPhones). Null when neither is there.
+   */
+  async function tagReader() {
+    if ('BarcodeDetector' in window) {
+      try {
+        const formats = await window.BarcodeDetector.getSupportedFormats();
+        if (formats.includes('code_128')) {
+          const detector = new window.BarcodeDetector({ formats: ['code_128'] });
+          return async (video) => (await detector.detect(video)).map((b) => b.rawValue);
+        }
+      } catch (e) { /* use scan.js */ }
+    }
+    if (!window.RangoliScan) return null;
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    let once = ''; // a code that only one line read waits for the next picture to agree
+    return async (video) => {
+      const vw = video.videoWidth, vh = video.videoHeight;
+      if (!vw || !vh) return [];
+      // The middle half of the picture, around the frame on screen, at most 960 wide.
+      const scale = Math.min(1, 960 / vw);
+      canvas.width = Math.round(vw * scale);
+      canvas.height = Math.round((vh / 2) * scale);
+      ctx.drawImage(video, 0, vh / 4, vw, vh / 2, 0, 0, canvas.width, canvas.height);
+      const found = window.RangoliScan.read(ctx.getImageData(0, 0, canvas.width, canvas.height).data, canvas.width, canvas.height);
+      const sure = found.filter((f) => f.lines >= 2 || f.text === once).map((f) => f.text);
+      once = (found.find((f) => f.lines === 1) || {}).text || '';
+      return sure;
+    };
+  }
+
   async function openCamera() {
-    if (!('BarcodeDetector' in window)) { toast('Use the scanner or type the code on this phone.', true); return; }
-    let detector;
-    try { detector = new window.BarcodeDetector({ formats: ['code_128'] }); } catch (e) { toast('The camera can\'t read tags on this phone.', true); return; }
+    if (!hasCamera()) { toast('Use the scanner or type the code on this phone.', true); return; }
+    const reader = tagReader();
     const wrap = document.createElement('div');
     wrap.className = 'camera';
     wrap.innerHTML = '<video playsinline muted></video><div class="frame"></div><div class="bar-top"><span>Point at a tag</span><button type="button">Done</button></div><div class="last" aria-live="polite"></div>';
@@ -1464,20 +1500,26 @@
     };
     wrap.querySelector('button').addEventListener('click', stop);
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+      // 1280 x 720 where the camera offers it: the bars on a small tag need the detail.
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false,
+      });
     } catch (e) {
       stop();
       toast('The camera is not available. Allow camera use for this site, or use the scanner.', true);
       return;
     }
+    if (stopped) { stream.getTracks().forEach((t) => t.stop()); return; } // Done while the phone asked
     video.srcObject = stream;
     video.play().catch(() => {});
+    const read = await reader;
+    if (stopped) return;
+    if (!read) { stop(); toast('This phone can\'t read tags with the camera. Use the scanner or type the code.', true); return; }
     const tick = async () => {
       if (stopped) return;
       try {
-        const found = await detector.detect(video);
-        for (const b of found) {
-          const code = normCode(b.rawValue);
+        for (const raw of await read(video)) {
+          const code = normCode(raw);
           const t = Date.now();
           if (code && (code !== lastCode || t - lastAt > 2500)) {
             lastCode = code;

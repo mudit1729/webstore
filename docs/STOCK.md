@@ -59,7 +59,11 @@ Deploying runs `flask db upgrade`, which adds the stock tables
    Home screen on Android).
 3. Pair the Bluetooth barcode scanner in keyboard (HID) mode. Scans work on
    every screen without tapping a box first.
-4. Shop settings (in Master): fill in the address and GSTIN so they appear on
+4. Without a scanner, tap the camera button beside the scan box and hold the
+   tag's barcode inside the white frame, a hand's length from the phone. Chrome
+   on Android reads it with the phone's own barcode reader; iPhones use the
+   app's (`scan.js`), which also works with no signal.
+5. Shop settings (in Master): fill in the address and GSTIN so they appear on
    bills.
 
 ## Printing tags from the phone (Bluetooth)
@@ -153,6 +157,11 @@ works on a phone.
   and answer `403 owner_locked` without it. The bill page `/bill/<token>` is
   public with an unguessable token.
 - `app/static/stock/bt-print.js` draws each tag on a canvas and sends it to
-  the printer as a TSPL bitmap over Web Bluetooth.
+  the printer over Web Bluetooth (Phomemo's commands or a TSPL bitmap).
+- `app/static/stock/scan.js` reads tag barcodes (Code 128) from the camera on
+  phones whose browser has no `BarcodeDetector`, which is every iPhone. It
+  checks lines across the middle of the picture at a few angles, needs the
+  check digit and the clear space on both sides, and the app waits for two
+  lines (or two pictures in a row) to agree before it takes a code.
 
 Tests: `.venv/bin/python -m pytest tests/ -k stock`.

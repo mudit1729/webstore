@@ -45,7 +45,7 @@ from app.services.image_service import validate_image
 from app.services.labels import format_inr, label_svg
 from app.services.stock_service import StockError
 
-ASSETS = ("app.js", "app.css", "print.js", "dashboard.js", "bt-print.js")
+ASSETS = ("app.js", "app.css", "print.js", "dashboard.js", "bt-print.js", "scan.js")
 MAX_PHOTO_SIDE = 2000
 LOCK_AFTER = 5
 LOCK_SECONDS = 15 * 60
