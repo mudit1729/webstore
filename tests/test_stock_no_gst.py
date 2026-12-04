@@ -131,10 +131,10 @@ def test_sales_csv_has_a_cancelled_row_and_no_gst(app):
     assert header[:2] == ["Bill no", "Date"] and "Profit (Rs)" in header
     by_bill = {r[0]: r for r in rows[1:]}
     assert set(by_bill) == {kept["bill_no"], gone["bill_no"]} and len(rows) == 3
-    live = dict(zip(header, by_bill[kept["bill_no"]]))
+    live = dict(zip(header, by_bill[kept["bill_no"]], strict=True))
     assert (live["Price (Rs)"], live["Cost (Rs)"], live["Profit (Rs)"]) == ("3800.00", "2000.00", "1800.00")
     assert live["Customer"] == "Asha" and live["Phone"] == "919876543210"
-    dead = dict(zip(header, by_bill[gone["bill_no"]]))
+    dead = dict(zip(header, by_bill[gone["bill_no"]], strict=True))
     assert dead["Description"] == "Cancelled"
     assert dead["Price (Rs)"] == dead["Cost (Rs)"] == dead["Profit (Rs)"] == ""
     assert "GSTIN" not in text

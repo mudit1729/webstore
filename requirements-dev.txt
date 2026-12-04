@@ -1,0 +1,5 @@
+# For tests and checks only, not for the live site.
+-r requirements.txt
+pytest==8.3.4
+pytest-cov==7.0.0
+ruff==0.17.6

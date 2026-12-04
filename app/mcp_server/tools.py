@@ -2,7 +2,7 @@
 
 Every tool runs in a worker thread (the SDK runs plain functions that way)
 inside a Flask app context, so it uses the same models and database session
-as the website and the Telegram bot. Each change is written to the audit log
+as the website. Each change is written to the audit log
 with admin_id 0 and the connecting app's name in the payload.
 """
 from __future__ import annotations

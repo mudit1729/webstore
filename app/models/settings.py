@@ -17,12 +17,12 @@ class Settings(db.Model):
 
     @staticmethod
     def get(key, default=None):
-        row = Settings.query.get(key)
+        row = db.session.get(Settings, key)
         return row.value if row else default
 
     @staticmethod
     def set(key, value):
-        row = Settings.query.get(key)
+        row = db.session.get(Settings, key)
         if row:
             row.value = str(value)
         else:
@@ -92,20 +92,24 @@ class Settings(db.Model):
 
     @staticmethod
     def remove_instagram_post(url_or_index):
-        """Remove by URL substring or 1-based index."""
+        """Remove by 1-based index (the number /listinsta shows) or by URL
+        substring. A whole number is only ever an index: one out of range
+        removes nothing, rather than a post whose URL happens to hold those
+        digits."""
         import json
         posts = Settings.get_instagram_posts()
-        try:
-            idx = int(url_or_index) - 1
+        text = str(url_or_index if url_or_index is not None else "").strip()
+        if not text:
+            return None
+        if text.isdigit():
+            idx = int(text) - 1
             if 0 <= idx < len(posts):
                 removed = posts.pop(idx)
                 Settings.set("instagram_posts", json.dumps(posts))
                 return removed
-        except (ValueError, TypeError):
-            pass
-        url_or_index = url_or_index.strip()
+            return None
         for i, p in enumerate(posts):
-            if url_or_index in p:
+            if text in p:
                 removed = posts.pop(i)
                 Settings.set("instagram_posts", json.dumps(posts))
                 return removed

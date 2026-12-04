@@ -1,7 +1,7 @@
 """Stock logic for the Rangoli Stock phone app.
 
 Everything the phone does while it may be offline (sell, move pieces, count a
-rack) arrives as an "op" with a client reference. apply_ops() applies each op
+rack) arrives as an "op" with a client reference. apply_op() applies each op
 once, in its own transaction, and stores the result so a resend gets the same
 answer instead of a second sale.
 """
@@ -24,7 +24,6 @@ from app.models.stock import (
     AppliedOp,
     Exhibition,
     Piece,
-    PrintJob,
     Sale,
     SaleItem,
     StockCount,
@@ -58,7 +57,6 @@ REFUND_PAYMENTS = ("CASH", "UPI")  # how the shop gives back a difference
 MAX_PRICE_PAISE = 10_00_000 * 100  # ₹10 lakh; anything above is a typing slip
 MAX_PIECES_PER_LINE = 200
 UNSOLD_DAYS = 90
-PRINTER_FRESH_SECONDS = 120
 # The shop started using the app in 2026. A time before that is a phone whose
 # clock has reset, not a real sale or count.
 EARLIEST_OP = datetime(2026, 1, 1, tzinfo=timezone.utc)
@@ -94,7 +92,7 @@ def parse_when(value, default: datetime | None = None) -> datetime:
     try:
         dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     except ValueError:
-        raise StockError(f"Not a date and time: {value!r}")
+        raise StockError(f"Not a date and time: {value!r}") from None
     dt = aware(dt)
     return min(dt, now)
 
@@ -105,14 +103,14 @@ def parse_day(value) -> date | None:
     try:
         return date.fromisoformat(str(value)[:10])
     except ValueError:
-        raise StockError(f"Not a date: {value!r}")
+        raise StockError(f"Not a date: {value!r}") from None
 
 
 def rupees_to_paise(value, field: str, allow_zero: bool = False) -> int:
     try:
         number = float(str(value).replace(",", "").replace("₹", "").strip())
     except (TypeError, ValueError):
-        raise StockError(f"{field} must be a number of rupees.")
+        raise StockError(f"{field} must be a number of rupees.") from None
     if not math.isfinite(number):
         raise StockError(f"{field} must be a number of rupees.")
     paise = round(number * 100)
@@ -473,7 +471,7 @@ def _clean_sizes(raw, quantity: int) -> list[str]:
         try:
             count = int(count)
         except (TypeError, ValueError, OverflowError):
-            raise StockError(f"Size {size}: the number of pieces must be a whole number.")
+            raise StockError(f"Size {size}: the number of pieces must be a whole number.") from None
         if count < 0:
             raise StockError(f"Size {size}: the number of pieces can't be negative.")
         if count > MAX_PIECES_PER_LINE:
@@ -565,7 +563,7 @@ def save_bill(data: dict) -> dict:
         try:
             quantity = int(line.get("quantity") or 0)
         except (TypeError, ValueError):
-            raise StockError(f"{label}: the number of pieces must be a whole number.")
+            raise StockError(f"{label}: the number of pieces must be a whole number.") from None
         if not 1 <= quantity <= MAX_PIECES_PER_LINE:
             raise StockError(f"{label}: the number of pieces must be between 1 and {MAX_PIECES_PER_LINE}.")
         cost = rupees_to_paise(line.get("cost_inr"), f"{label}: the cost")
@@ -634,7 +632,7 @@ def save_bill(data: dict) -> dict:
         done = db.session.get(AppliedOp, ref) if ref else None
         if done:
             return done.result
-        raise StockError("The bill could not be saved. Try again.")
+        raise StockError("The bill could not be saved. Try again.") from None
     return result
 
 
@@ -744,7 +742,7 @@ def _sell(sale: Sale, piece: Piece, price, ref: str, at: datetime, problems: lis
         try:
             price = int(price)
         except (TypeError, ValueError, OverflowError):
-            raise StockError(f"{piece.code}: the price must be a number.")
+            raise StockError(f"{piece.code}: the price must be a number.") from None
     if not 100 <= price <= MAX_PRICE_PAISE:
         raise StockError(f"{piece.code}: the price must be between ₹1 and ₹10,00,000.")
     rate = gst_rate_for(price)
@@ -1027,7 +1025,7 @@ def apply_op(op: dict) -> dict:
     handler = OP_HANDLERS.get(kind) if isinstance(kind, str) else None
     if handler is None:
         return {"ref": ref, "ok": False, "error": f"Unknown kind of change: {kind!r}."}
-    for attempt in range(3):
+    for _attempt in range(3):
         try:
             at = parse_when(op.get("at"))
             if at < EARLIEST_OP:  # a phone clock that is badly wrong
@@ -1061,12 +1059,6 @@ def apply_op(op: dict) -> dict:
         "ref": ref, "kind": kind, "ok": False, "retry": True,
         "error": "The server was busy; this change will be sent again.",
     }
-
-
-def apply_ops(ops) -> list[dict]:
-    if not isinstance(ops, list) or len(ops) > 200:
-        raise StockError("Send between 1 and 200 changes at a time.")
-    return [apply_op(op if isinstance(op, dict) else {}) for op in ops]
 
 
 # ── sales and bills ────────────────────────────────────────────────────
@@ -1293,37 +1285,6 @@ def label_dict(piece: Piece) -> dict:
     }
 
 
-def create_print_job(codes) -> dict:
-    pieces = _pieces_by_code(codes)
-    missing = [code for code, piece in pieces.items() if piece is None]
-    if missing:
-        raise StockError("Not in the stock list: " + ", ".join(missing[:5]))
-    if not pieces:
-        raise StockError("Choose at least one tag to print.")
-    if len(pieces) > 500:
-        raise StockError("Print at most 500 tags at a time.")
-    job = PrintJob(codes=list(pieces))
-    db.session.add(job)
-    db.session.commit()
-    return print_job_dict(job)
-
-
-def print_job_dict(job: PrintJob) -> dict:
-    pieces = _pieces_by_code(job.codes)
-    return {
-        "id": job.id,
-        "status": job.status,
-        "created_at": iso(job.created_at),
-        "labels": [label_dict(p) for p in pieces.values() if p is not None],
-    }
-
-
-def pending_print_jobs() -> list[dict]:
-    Settings.set("printer_seen_at", utcnow().isoformat())
-    jobs = PrintJob.query.filter_by(status="PENDING").order_by(PrintJob.id).limit(20).all()
-    return [print_job_dict(job) for job in jobs]
-
-
 def mark_tags_printed(pieces, at: datetime) -> int:
     """Note the tags as printed; a design with a photo then goes on the website.
     Doesn't commit."""
@@ -1337,25 +1298,6 @@ def mark_tags_printed(pieces, at: datetime) -> int:
         publish_if_ready(product)
         refresh_product(product)
     return len(pieces)
-
-
-def finish_print_job(job: PrintJob) -> dict:
-    if job.status == "PRINTED":
-        return print_job_dict(job)
-    now = utcnow()
-    job.status = "PRINTED"
-    job.printed_at = now
-    mark_tags_printed([p for p in _pieces_by_code(job.codes).values() if p is not None], now)
-    db.session.commit()
-    return print_job_dict(job)
-
-
-def printer_status() -> dict:
-    seen = Settings.get("printer_seen_at")
-    seen_at = aware(datetime.fromisoformat(seen)) if seen else None
-    ready = bool(seen_at and (utcnow() - seen_at).total_seconds() < PRINTER_FRESH_SECONDS)
-    waiting = PrintJob.query.filter_by(status="PENDING").count()
-    return {"ready": ready, "seen_at": iso(seen_at), "waiting_jobs": waiting}
 
 
 # ── home screen ────────────────────────────────────────────────────────
@@ -1454,7 +1396,6 @@ def home_stats(owner: bool = True) -> dict:
         "sold_today": sold_items[:30],
         "in_stock": in_stock,
         "attention": attention if owner else [a for a in attention if a["kind"] in WORKER_ATTENTION],
-        "printer": printer_status(),
     }
     if owner:
         stats["stock_cost_paise"] = int(stock_cost)

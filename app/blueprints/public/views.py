@@ -1,10 +1,84 @@
 """Public-facing catalog and product pages."""
+import hashlib
+import os
+from functools import lru_cache
 from urllib.parse import quote
-from flask import render_template, request, abort, make_response, current_app
+
+from flask import render_template, request, abort, make_response, current_app, url_for
 from app.blueprints.public import public_bp
-from app.services.product_service import get_published_products, get_product_by_dress_id
+from app.services.product_service import (
+    KINDS, OTHER_KIND, get_published_products, get_product_by_dress_id, product_kind,
+)
 from app.models.settings import Settings
+from app.extensions import db
 from app.models.image import Image
+
+INSTAGRAM_URL = "https://www.instagram.com/rang_b2009/"
+PHONE_LIMIT = 300  # designs the phone viewer loads at once
+NEW_COUNT = 3  # the newest designs carry a "New" badge
+
+
+@lru_cache(maxsize=64)
+def _asset_hash(path: str, mtime: float) -> str:
+    with open(path, "rb") as fh:
+        return hashlib.sha256(fh.read()).hexdigest()[:10]
+
+
+@public_bp.app_template_global()
+def asset(filename: str) -> str:
+    """A static file's URL with its content hash, so a changed file is never
+    served from a year-long browser cache."""
+    path = os.path.join(current_app.static_folder, filename)
+    try:
+        version = _asset_hash(path, os.path.getmtime(path))
+    except OSError:
+        return url_for("static", filename=filename)
+    return url_for("static", filename=filename, v=version)
+
+
+def _app_url() -> str:
+    return current_app.config.get("APP_URL", "").rstrip("/") or request.host_url.rstrip("/")
+
+
+def phone_catalog(usd_rate, whatsapp_number) -> dict:
+    """Everything the phone viewer shows: each design once, newest first, and
+    the kinds a shopper can pick from (only kinds that have designs)."""
+    products = get_published_products(sort="newest", page=1, per_page=PHONE_LIMIT).items
+    app_url = _app_url()
+    items = []
+    for index, product in enumerate(products):
+        image = product.ai_image or product.original_image
+        sizes = [v.value for v in product.variants if v.type.lower() == "size"]
+        items.append({
+            "id": product.dress_id,
+            "title": product.title,
+            "kind": product_kind(product),
+            "price": "\u20b9{:,.0f}".format(product.price_inr_display),
+            "usd": product.price_usd_display(usd_rate),
+            "img": image.url if image else "",
+            "sizes": sizes,
+            "new": index < NEW_COUNT,
+            "url": f"/d/{product.dress_id}",
+            "wa": build_whatsapp_link(
+                phone=whatsapp_number,
+                dress_id=product.dress_id,
+                variant_text=f"[your size: {' / '.join(sizes)}]" if sizes else "[your size]",
+                page_url=f"{app_url}/d/{product.dress_id}",
+            ),
+        })
+    kinds = []
+    for key, label, _ in (*KINDS, (*OTHER_KIND, ())):
+        mine = [item for item in items if item["kind"] == key]
+        if mine:
+            kinds.append({"key": key, "label": label, "count": len(mine),
+                          "img": next((item["img"] for item in mine if item["img"]), "")})
+    return {
+        "items": items,
+        "kinds": kinds,
+        "instagram": INSTAGRAM_URL,
+        "whatsapp": f"https://wa.me/{whatsapp_number}?text="
+                    + quote("Hi Poonam Jain, I am interested in Rangoli Boutique!"),
+    }
 
 
 @public_bp.route("/")
@@ -29,6 +103,7 @@ def catalog():
         usd_rate=usd_rate,
         instagram_posts=instagram_posts,
         whatsapp_number=whatsapp_number,
+        phone=phone_catalog(usd_rate, whatsapp_number),
     )
 
 
@@ -42,7 +117,7 @@ def product_detail(dress_id):
 
     usd_rate = Settings.get_usd_rate()
     whatsapp_number = Settings.get_whatsapp_number()
-    app_url = current_app.config.get("APP_URL", "").rstrip("/") or request.host_url.rstrip("/")
+    app_url = _app_url()
 
     # Build WhatsApp link
     page_url = f"{app_url}/d/{product.dress_id}"
@@ -66,7 +141,7 @@ def product_detail(dress_id):
 @public_bp.route("/img/<int:image_id>")
 def serve_image(image_id):
     """Serve image bytes from PostgreSQL."""
-    image = Image.query.get_or_404(image_id)
+    image = db.get_or_404(Image, image_id)
     product = image.product
     if (
         not image.image_data

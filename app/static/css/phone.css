@@ -1,0 +1,135 @@
+/* ==========================================================================
+   Rangoli Boutique on a phone (js/phone.js): the choices, the cards to swipe
+   and the grid. Uses the colours and fonts of style.css.
+   ========================================================================== */
+
+html.ph-on, html.ph-on body { overflow: hidden; height: 100%; }
+html.ph-on body > :not(.ph) { display: none !important; }
+
+.ph {
+    position: fixed; inset: 0; z-index: 100;
+    display: flex; flex-direction: column;
+    background: var(--cream); color: var(--charcoal);
+    padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px);
+    overflow-y: auto; overscroll-behavior: contain;
+    -webkit-tap-highlight-color: transparent;
+}
+:where(.ph) button { font: inherit; color: inherit; background: none; border: 0; text-align: left; cursor: pointer; }
+.ph :focus-visible { outline: 2px solid var(--burgundy); outline-offset: 2px; }
+
+/* ── the choices ─────────────────────────────────────────── */
+.ph-ask {
+    display: flex; flex-direction: column; gap: 22px; min-height: 100%;
+    padding: 36px 22px max(20px, env(safe-area-inset-bottom, 0px));
+}
+.ph-brand { display: flex; flex-direction: column; align-items: center; gap: 2px; text-align: center; }
+.ph-brand-name { font-family: var(--font-display); font-size: 30px; font-weight: 600; line-height: 1.1; color: var(--deep); letter-spacing: .01em; }
+.ph-brand-sub { font-size: 11px; letter-spacing: .18em; text-transform: uppercase; color: var(--taupe); }
+.ph-q { font-family: var(--font-display); font-size: 26px; font-weight: 500; line-height: 1.2; color: var(--deep); text-align: center; margin-top: 18px; }
+
+.ph-choices { list-style: none; display: flex; flex-direction: column; gap: 10px; }
+.ph-choice {
+    display: flex; align-items: center; gap: 14px; width: 100%; min-height: 72px;
+    padding: 10px 14px 10px 10px; border: 1px solid var(--sand); border-radius: 14px;
+    background: var(--white); color: var(--charcoal);
+}
+.ph-choice:active { background: var(--ivory); }
+.ph-choice svg { color: var(--taupe); flex: none; }
+.ph-choice-img { width: 52px; height: 52px; border-radius: 10px; overflow: hidden; background: var(--sand); flex: none; }
+.ph-choice-img img { width: 100%; height: 100%; object-fit: cover; }
+.ph-choice-text { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.ph-choice-name { font-family: var(--font-display); font-size: 22px; font-weight: 600; line-height: 1.15; color: var(--deep); }
+.ph-choice-count { font-size: 13px; color: var(--taupe); }
+
+.ph-all {
+    display: flex; justify-content: center; align-items: baseline; gap: 8px; width: 100%;
+    min-height: 54px; padding: 14px 18px; border-radius: 999px;
+    background: var(--burgundy); color: var(--white);
+    font-size: 16px; font-weight: 500; text-align: center;
+}
+.ph-all:active { background: var(--burgundy-dk); }
+.ph-all span { font-size: 13px; opacity: .8; font-weight: 400; }
+
+.ph-foot { margin-top: auto; display: flex; justify-content: center; gap: 22px; font-size: 14px; padding-top: 8px; }
+.ph-foot a, .ph-link { color: var(--earth) !important; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--warm-grey); padding: 6px 0; }
+
+/* ── top bar and kinds ───────────────────────────────────── */
+.ph-view { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.ph-bar { display: flex; align-items: center; gap: 6px; padding: 6px 8px; flex: none; }
+.ph-icon { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; color: var(--deep); flex: none; }
+.ph-icon:active { background: var(--sand); }
+.ph-bar-title { flex: 1; display: flex; flex-direction: column; align-items: center; min-width: 0; line-height: 1.2; }
+.ph-bar-title strong { font-family: var(--font-display); font-size: 22px; font-weight: 600; color: var(--deep); }
+.ph-count { font-size: 12px; color: var(--taupe); min-height: 14px; }
+
+.ph-chips { display: flex; gap: 8px; overflow-x: auto; padding: 2px 14px 10px; flex: none; scrollbar-width: none; }
+.ph-chips::-webkit-scrollbar { display: none; }
+.ph-chip {
+    flex: none; padding: 7px 14px; border-radius: 999px; font-size: 14px; white-space: nowrap;
+    border: 1px solid var(--warm-grey); color: var(--earth);
+}
+.ph-chip[aria-current] { background: var(--deep); border-color: var(--deep); color: var(--white); }
+
+/* ── cards to swipe ──────────────────────────────────────── */
+.ph-track {
+    flex: 1; min-height: 0; display: flex; gap: 12px;
+    overflow-x: auto; overflow-y: hidden; scroll-snap-type: x mandatory;
+    padding: 0 7vw max(14px, env(safe-area-inset-bottom, 0px)); scroll-padding: 0 7vw;
+    scrollbar-width: none; overscroll-behavior-x: contain;
+}
+.ph-track::-webkit-scrollbar { display: none; }
+.ph-card {
+    flex: 0 0 86vw; scroll-snap-align: center; scroll-snap-stop: always;
+    display: flex; flex-direction: column; min-height: 0;
+    background: var(--white); border-radius: 18px; overflow: hidden;
+    box-shadow: 0 1px 2px rgba(42, 35, 30, .06), 0 8px 24px rgba(42, 35, 30, .08);
+}
+.ph-photo { position: relative; flex: 1; min-height: 0; background: var(--sand); display: block; }
+.ph-photo img { width: 100%; height: 100%; object-fit: cover; object-position: center 20%; }
+.ph-nophoto { position: absolute; inset: 0; display: grid; place-items: center; font-family: var(--font-display); font-size: 22px; color: var(--taupe); }
+.ph-new {
+    position: absolute; top: 12px; left: 12px; padding: 3px 10px; border-radius: 999px;
+    background: rgba(255, 255, 255, .92); color: var(--burgundy); font-size: 11px; font-weight: 500; letter-spacing: .08em; text-transform: uppercase;
+}
+.ph-info { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 14px 16px 16px; }
+.ph-line { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.ph-title { font-family: var(--font-display); font-size: 22px; font-weight: 600; line-height: 1.15; color: var(--deep); min-width: 0; overflow-wrap: anywhere; }
+.ph-id { font-size: 11px; letter-spacing: .06em; color: var(--taupe); white-space: nowrap; }
+.ph-price { font-size: 18px; font-weight: 500; color: var(--charcoal); }
+.ph-price span { font-size: 13px; font-weight: 400; color: var(--taupe); }
+.ph-sizes { font-size: 13px; color: var(--earth); }
+.ph-actions { display: flex; gap: 10px; margin-top: 6px; }
+.ph-wa, .ph-more {
+    min-height: 46px; display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    border-radius: 999px; font-size: 15px; font-weight: 500;
+}
+.ph-wa { flex: 1; background: var(--whatsapp); color: var(--white) !important; }
+.ph-wa:active { background: var(--whatsapp-dk); }
+.ph-more { padding: 0 18px; border: 1px solid var(--warm-grey); color: var(--charcoal) !important; }
+
+.ph-hint {
+    position: fixed; left: 50%; bottom: calc(196px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%);
+    display: inline-flex; align-items: center; gap: 4px; padding: 8px 14px; border-radius: 999px;
+    background: rgba(42, 35, 30, .82); color: var(--white); font-size: 13px; pointer-events: none;
+    animation: ph-nudge 1.6s ease-in-out 3, ph-fade .4s ease 6s forwards;
+}
+@keyframes ph-nudge { 0%, 100% { transform: translateX(-50%); } 50% { transform: translateX(calc(-50% + 8px)); } }
+@keyframes ph-fade { to { opacity: 0; } }
+
+/* ── the grid ────────────────────────────────────────────── */
+.ph-grid {
+    list-style: none; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+    display: grid; grid-template-columns: 1fr 1fr; gap: 16px 12px; align-content: start;
+    padding: 2px 14px max(20px, env(safe-area-inset-bottom, 0px));
+}
+.ph-cell { display: flex; flex-direction: column; gap: 4px; width: 100%; }
+.ph-cell-img { position: relative; display: block; aspect-ratio: 3 / 4; border-radius: 12px; overflow: hidden; background: var(--sand); }
+.ph-cell-img img { width: 100%; height: 100%; object-fit: cover; object-position: center 20%; }
+.ph-cell-img .ph-new { top: 8px; left: 8px; }
+.ph-cell-title { font-family: var(--font-display); font-size: 17px; font-weight: 600; line-height: 1.2; color: var(--deep); margin-top: 4px; }
+.ph-cell-price { font-size: 14px; color: var(--earth); }
+
+@media (prefers-reduced-motion: reduce) {
+    .ph-hint { animation: ph-fade .4s ease 6s forwards; }
+    .ph-track { scroll-behavior: auto; }
+}

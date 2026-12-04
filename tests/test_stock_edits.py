@@ -10,7 +10,7 @@ from app.config import TestingConfig, config_map
 from app.extensions import db
 from app.models.audit_log import AuditLog
 from app.models.product import Product
-from app.models.stock import Piece, Sale, SaleItem, StockEdit, StockLocation, StockMove, SupplierBill
+from app.models.stock import Piece, Sale, SaleItem, StockEdit, StockMove, SupplierBill
 from app.services import stock_edits as edits
 from app.services import stock_service as stock
 from app.services.stock_service import StockError
@@ -236,7 +236,9 @@ def test_location_moves_and_reasons(app):
     a = pieces(1)[0]
     rack2 = rack("Rack 2")
     show = stock.create_exhibition({"name": "Hilife", "start": "2026-12-01", "end": "2026-12-20"})
-    reasons = lambda: [m.reason for m in StockMove.query.filter_by(piece_id=piece(a).id).order_by(StockMove.id)]
+
+    def reasons():
+        return [m.reason for m in StockMove.query.filter_by(piece_id=piece(a).id).order_by(StockMove.id)]
 
     d = edits.edit_piece(a, {"location_id": rack2})
     assert d["place"] == "Rack 2" and d["location_id"] == rack2
@@ -797,20 +799,6 @@ def test_adding_a_missing_piece_is_noted(app):
     d = edits.fix_sale(sale.id, {"add": [b]})
     assert piece(b).status == "SOLD"
     assert history(d, "SALE")[0]["changes"][0].endswith("it had been marked missing")
-
-
-def test_remove_piece_clears_it_from_waiting_print_jobs(app):
-    a, b, c = pieces(3)
-    shared = stock.create_print_job([a, b])["id"]
-    alone = stock.create_print_job([a])["id"]
-    printed = stock.create_print_job([a, c])["id"]
-    stock.PrintJob.query.get(printed).status = "PRINTED"
-    db.session.commit()
-    edits.remove_piece(a)
-    db.session.expire_all()
-    assert stock.PrintJob.query.get(shared).codes == [b]
-    assert stock.PrintJob.query.get(alone) is None
-    assert stock.PrintJob.query.get(printed).codes == [a, c]  # already printed: left as it was
 
 
 def test_remove_after_the_bill_was_cancelled(app):

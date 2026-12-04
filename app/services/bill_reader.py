@@ -112,7 +112,8 @@ def read_bill(jpeg: bytes) -> dict:
     first = current_app.config.get("GEMINI_BILL_MODEL") or DEFAULT_MODEL
     models = [first] + ([FALLBACK_MODEL] if first != FALLBACK_MODEL else [])
     raw = None
-    for name in models:
+    # pragma: the loop never runs out: the last model always breaks or raises
+    for name in models:  # pragma: no branch
         try:
             response = genai.GenerativeModel(name).generate_content(
                 [PROMPT, {"mime_type": "image/jpeg", "data": jpeg}],

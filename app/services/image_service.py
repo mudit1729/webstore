@@ -28,7 +28,7 @@ def validate_image(image_bytes):
         img = PILImage.open(io.BytesIO(image_bytes))
         img.verify()  # verify it's a real image
     except Exception:
-        raise ValueError("Invalid image file")
+        raise ValueError("Invalid image file") from None
 
     # Re-open (verify() closes the file) and re-encode to strip EXIF
     img = PILImage.open(io.BytesIO(image_bytes))
@@ -40,15 +40,4 @@ def validate_image(image_bytes):
 
     buffer = io.BytesIO()
     img.save(buffer, format="JPEG", quality=90)
-    return buffer.getvalue()
-
-
-def create_thumbnail(image_bytes, max_size=(400, 400)):
-    """Create a thumbnail for catalog cards."""
-    img = PILImage.open(io.BytesIO(image_bytes))
-    if img.mode != "RGB":
-        img = img.convert("RGB")
-    img.thumbnail(max_size, PILImage.LANCZOS)
-    buffer = io.BytesIO()
-    img.save(buffer, format="JPEG", quality=80)
     return buffer.getvalue()

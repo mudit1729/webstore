@@ -1,0 +1,12 @@
+# Code coverage: `pytest --cov` (CI fails if it drops below fail_under).
+[run]
+source = app
+branch = True
+
+[report]
+skip_empty = True
+show_missing = True
+fail_under = 100
+exclude_also =
+    if __name__ == .__main__.:
+    raise NotImplementedError

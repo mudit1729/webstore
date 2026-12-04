@@ -1,0 +1,22 @@
+# Static analysis for the Python code: `ruff check .` (CI runs it on every push).
+target-version = "py312"
+extend-exclude = ["migrations"]
+
+[lint]
+select = [
+    "E", "W",  # pycodestyle
+    "F",       # pyflakes: unused imports and variables, undefined names
+    "B",       # bugbear: likely bugs
+    "S",       # bandit: security
+    "PIE",     # needless code
+    "PERF",    # slow patterns
+]
+ignore = [
+    "E501",   # long lines: the code keeps long, readable lines
+    "B008",   # function calls in defaults (Flask/SQLAlchemy patterns)
+    "S311",   # random is fine where nothing secret depends on it
+]
+
+[lint.per-file-ignores]
+"tests/**" = ["S101", "S104", "S105", "S106", "S108", "S314"]  # asserts, throwaway passwords, addresses tests refuse, parsing our own SVG
+"scripts/**" = ["S105"]

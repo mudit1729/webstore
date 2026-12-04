@@ -180,7 +180,6 @@ def test_ops_batch_with_a_list_kind_is_not_a_500(client):
 
 # 6. ids too big for the database
 @pytest.mark.parametrize("method,url", [
-    ("post", "/team/api/print-jobs/99999999999999999999/done"),
     ("get", "/team/api/exhibitions/99999999999999999999"),
     ("post", "/team/api/exhibitions/99999999999999999999/close"),
 ])

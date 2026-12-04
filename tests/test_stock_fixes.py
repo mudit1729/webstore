@@ -6,7 +6,7 @@ import pytest
 from app import create_app
 from app.config import TestingConfig, config_map
 from app.extensions import db
-from app.models.stock import AppliedOp, Piece, Sale, StockLocation, StockMove, SupplierBill
+from app.models.stock import AppliedOp, Piece, StockLocation, StockMove, SupplierBill
 from app.services import stock_service as stock
 
 PASSWORD = "shop-password-for-tests"

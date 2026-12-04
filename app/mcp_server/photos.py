@@ -2,7 +2,7 @@
 
 Agents pass either a public https URL (ChatGPT turns an uploaded file into a
 download link) or base64 bytes. Every photo goes through the same
-validate_image() as the Telegram flow: size limits, real-image check, EXIF
+validate_image() as every other upload: size limits, real-image check, EXIF
 stripped, re-encoded as JPEG.
 """
 from __future__ import annotations
@@ -32,7 +32,7 @@ def _check_public_host(host: str | None, port: int) -> None:
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except socket.gaierror:
-        raise PhotoError(f"Could not find the server {host}.")
+        raise PhotoError(f"Could not find the server {host}.") from None
     for info in infos:
         address = ipaddress.ip_address(info[4][0])
         if not address.is_global:
@@ -85,7 +85,7 @@ def decode_photo(encoded: str) -> bytes:
     try:
         raw = base64.b64decode(encoded, validate=False)
     except (binascii.Error, ValueError):
-        raise PhotoError("photo_base64 is not valid base64.")
+        raise PhotoError("photo_base64 is not valid base64.") from None
     return _sanitise(raw)
 
 

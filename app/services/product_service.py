@@ -1,10 +1,9 @@
 import re
-from datetime import datetime, timezone
+
 from flask import current_app
 from app.extensions import db
 from app.models.product import Product
 from app.models.variant import VariantOption
-from app.models.image import Image
 from app.models.audit_log import AuditLog
 
 
@@ -13,7 +12,6 @@ def generate_dress_id():
 
     Uses Postgres sequence in production, fallback to max(id) for SQLite.
     """
-    from flask import current_app
 
     db_uri = current_app.config["SQLALCHEMY_DATABASE_URI"]
     if "postgresql" in db_uri:
@@ -26,171 +24,6 @@ def generate_dress_id():
         )
         seq = result.scalar() + 1001
     return f"D-{seq}"
-
-
-def parse_caption(caption):
-    """Parse Telegram caption into product metadata.
-
-    Expected format:
-        Title: Red Banarasi Silk Saree
-        Price: 12500
-        Category: saree, lehenga
-        Tags: silk, banarasi, red, wedding
-        Variants: Size: Free Size; Color: Red with Gold Border
-        Description: Beautiful handwoven saree...
-
-    Returns dict with parsed fields.
-    """
-    lines = caption.strip().split("\n")
-    data = {
-        "title": "",
-        "price": 0,
-        "categories": [],
-        "tags": [],
-        "variants": [],
-        "description": "",
-    }
-
-    for line in lines:
-        line = line.strip()
-        if not line:
-            continue
-
-        # Match "Key : Value" or "Key: Value" (flexible spacing around colon)
-        m = re.match(r"^(\w+)\s*:\s*(.*)", line)
-        if not m:
-            continue
-
-        key = m.group(1).lower()
-        value = m.group(2).strip()
-
-        if key == "title":
-            data["title"] = value
-        elif key == "price":
-            price_str = re.sub(r"[^\d]", "", value)
-            data["price"] = int(price_str) if price_str else 0
-        elif key in ("category", "categories"):
-            data["categories"] = [c.strip().lower() for c in value.split(",") if c.strip()]
-        elif key in ("tag", "tags"):
-            data["tags"] = [t.strip().lower() for t in value.split(",") if t.strip()]
-        elif key in ("variant", "variants"):
-            for part in value.split(";"):
-                part = part.strip()
-                if ":" in part:
-                    vtype, vvalue = part.split(":", 1)
-                    data["variants"].append(
-                        {"type": vtype.strip(), "value": vvalue.strip()}
-                    )
-        elif key in ("description", "desc"):
-            data["description"] = value
-
-    return data
-
-
-def create_draft(metadata, original_storage_key, original_url, chat_id, admin_id):
-    """Create a DRAFT product with original image and enqueue AI generation."""
-    dress_id = generate_dress_id()
-
-    product = Product(
-        dress_id=dress_id,
-        title=metadata["title"],
-        description=metadata.get("description", ""),
-        categories=metadata.get("categories", []),
-        tags=metadata.get("tags", []),
-        price_inr=metadata["price"] * 100,  # convert rupees to paise
-        status="DRAFT",
-        telegram_chat_id=chat_id,
-    )
-    db.session.add(product)
-    db.session.flush()  # get product.id
-
-    # Create variant options
-    for i, variant in enumerate(metadata.get("variants", [])):
-        db.session.add(
-            VariantOption(
-                product_id=product.id,
-                type=variant["type"],
-                value=variant["value"],
-                sort_order=i,
-            )
-        )
-
-    # Create original image record
-    original_image = Image(
-        product_id=product.id,
-        type="ORIGINAL",
-        version=1,
-        storage_key=original_storage_key,
-        url=original_url,
-        status="READY",
-    )
-    db.session.add(original_image)
-
-    # Create pending AI image record
-    ai_storage_key = f"ai/{dress_id}/v1.jpg"
-    ai_image = Image(
-        product_id=product.id,
-        type="AI_GENERATED",
-        version=1,
-        storage_key=ai_storage_key,
-        status="PENDING",
-    )
-    db.session.add(ai_image)
-    db.session.flush()
-
-    # Audit log
-    db.session.add(
-        AuditLog(
-            admin_id=admin_id,
-            action="CREATE_DRAFT",
-            product_id=product.id,
-            payload={"dress_id": dress_id, "title": metadata["title"]},
-        )
-    )
-
-    db.session.commit()
-    return product, ai_image
-
-
-def publish_product(product_id, admin_id, ai_version=None):
-    """Transition product from DRAFT → PUBLISHED."""
-    product = db.session.get(Product, product_id)
-    if not product or product.status != "DRAFT":
-        return None
-
-    product.status = "PUBLISHED"
-    product.updated_at = datetime.now(timezone.utc)
-
-    db.session.add(
-        AuditLog(
-            admin_id=admin_id,
-            action="PUBLISH",
-            product_id=product.id,
-            payload={"ai_version": ai_version},
-        )
-    )
-    db.session.commit()
-    return product
-
-
-def publish_original_only(product_id, admin_id):
-    """Publish with original image only (skip AI)."""
-    product = db.session.get(Product, product_id)
-    if not product or product.status != "DRAFT":
-        return None
-
-    product.status = "PUBLISHED"
-    product.updated_at = datetime.now(timezone.utc)
-
-    db.session.add(
-        AuditLog(
-            admin_id=admin_id,
-            action="PUBLISH_ORIGINAL_ONLY",
-            product_id=product.id,
-        )
-    )
-    db.session.commit()
-    return product
 
 
 def discard_draft(product_id, admin_id):
@@ -216,73 +49,6 @@ def discard_draft(product_id, admin_id):
     db.session.delete(product)  # cascades to images + variants
     db.session.commit()
     return storage_keys
-
-
-def mark_sold_out(dress_id, admin_id):
-    """Mark product as SOLD_OUT."""
-    product = Product.query.filter_by(dress_id=dress_id.upper()).first()
-    if not product:
-        return None
-    if product.status not in ("PUBLISHED", "HIDDEN"):
-        return None
-
-    product.status = "SOLD_OUT"
-    product.updated_at = datetime.now(timezone.utc)
-
-    db.session.add(
-        AuditLog(
-            admin_id=admin_id,
-            action="MARK_SOLD_OUT",
-            product_id=product.id,
-        )
-    )
-    db.session.commit()
-    return product
-
-
-def hide_product(dress_id, admin_id):
-    product = Product.query.filter_by(dress_id=dress_id.upper()).first()
-    if not product or product.status != "PUBLISHED":
-        return None
-    product.status = "HIDDEN"
-    product.updated_at = datetime.now(timezone.utc)
-    db.session.add(
-        AuditLog(admin_id=admin_id, action="HIDE", product_id=product.id)
-    )
-    db.session.commit()
-    return product
-
-
-def unhide_product(dress_id, admin_id):
-    product = Product.query.filter_by(dress_id=dress_id.upper()).first()
-    if not product or product.status != "HIDDEN":
-        return None
-    product.status = "PUBLISHED"
-    product.updated_at = datetime.now(timezone.utc)
-    db.session.add(
-        AuditLog(admin_id=admin_id, action="UNHIDE", product_id=product.id)
-    )
-    db.session.commit()
-    return product
-
-
-def update_price(dress_id, new_price_inr, admin_id):
-    product = Product.query.filter_by(dress_id=dress_id.upper()).first()
-    if not product:
-        return None
-    old_price = product.price_inr
-    product.price_inr = new_price_inr * 100
-    product.updated_at = datetime.now(timezone.utc)
-    db.session.add(
-        AuditLog(
-            admin_id=admin_id,
-            action="EDIT_PRICE",
-            product_id=product.id,
-            payload={"old_paise": old_price, "new_paise": new_price_inr * 100},
-        )
-    )
-    db.session.commit()
-    return product
 
 
 def get_published_products(
@@ -334,3 +100,28 @@ def get_stats():
         .all()
     )
     return dict(rows)
+
+
+# What a shopper can ask for on the phone site. A design's kind comes from its
+# categories, else from words in its name ("Pink kurti with pant" is a kurti);
+# the first kind that matches wins, so a "Salwar suit set" is a suit.
+KINDS = (
+    ("sarees", "Sarees", ("saree", "sari")),
+    ("lehengas", "Lehengas", ("lehenga", "lehnga", "ghagra")),
+    ("suits", "Suits", ("suit", "salwar", "anarkali", "sharara", "gharara")),
+    ("kurtis", "Kurtis", ("kurti", "kurta", "tunic")),
+    ("sets", "Sets", ("set", "co-ord", "coord", "cord", "piece")),
+    ("dresses", "Dresses", ("dress", "gown", "maxi")),
+    ("dupattas", "Dupattas", ("dupatta", "stole", "shawl")),
+)
+OTHER_KIND = ("other", "More pieces")
+_KIND_WORDS = [(key, re.compile(r"\b(?:" + "|".join(map(re.escape, words)) + r")s?\b")) for key, _, words in KINDS]
+
+
+def product_kind(product) -> str:
+    """The key of the kind a shopper would look for this design under."""
+    text = " ".join([*(product.categories or []), product.title or ""]).lower()
+    for key, pattern in _KIND_WORDS:
+        if pattern.search(text):
+            return key
+    return OTHER_KIND[0]

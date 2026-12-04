@@ -1,5 +1,4 @@
-"""Rangoli Stock: the shop's phone app, the laptop print station, the owner's
-dashboard and bills.
+"""Rangoli Stock: the shop's phone app, the owner's dashboard and bills.
 
 Pages and a small JSON API under /stock. The shop password (STOCK_PASSWORD)
 opens the workers' Stock in and Sale views. Master (inventory, exhibitions,
@@ -38,7 +37,7 @@ from app.extensions import db
 from app.models.image import Image as ProductImage
 from app.models.product import Product
 from app.models.settings import Settings
-from app.models.stock import Exhibition, PrintJob, Sale, SupplierBill
+from app.models.stock import Exhibition, Sale, SupplierBill
 from app.services import stock_edits as edits
 from app.services import stock_reports as reports
 from app.services import stock_service as stock
@@ -47,7 +46,7 @@ from app.services.image_service import validate_image
 from app.services.labels import format_inr, label_svg
 from app.services.stock_service import StockError
 
-ASSETS = ("app.js", "app.css", "print.js", "dashboard.js", "bt-print.js", "scan.js")
+ASSETS = ("app.js", "app.css", "dashboard.js", "bt-print.js", "scan.js")
 # The shop's app lives at /team (Stock in and Sale, for everyone) and the
 # owner's at /master (Master on a phone, the dashboard on a laptop). Both use
 # the API under /team/api. Old /stock addresses are sent on.
@@ -137,13 +136,14 @@ def lock_owner(revoke: bool = False) -> None:
     if revoke and unlock_id:
         now = int(time.time())
         key = REVOKED + str(unlock_id)[:40]
-        if db.session.get(Settings, key) is None:  # revoked already: nothing to add
-            db.session.add(Settings(key=key, value=str(now)))
-        # An unlock can't outlive 10 idle minutes, so a day of history is plenty.
-        Settings.query.filter(
-            Settings.key.like(REVOKED + "%"), Settings.value < str(now - 24 * 3600)
-        ).delete(synchronize_session=False)
         try:
+            if db.session.get(Settings, key) is None:  # revoked already: nothing to add
+                db.session.add(Settings(key=key, value=str(now)))
+            # An unlock can't outlive 10 idle minutes, so a day of history is plenty.
+            # The delete flushes the new row first, so it is inside the try too.
+            Settings.query.filter(
+                Settings.key.like(REVOKED + "%"), Settings.value < str(now - 24 * 3600)
+            ).delete(synchronize_session=False)
             db.session.commit()
         except IntegrityError:  # another request revoked it at the same moment
             db.session.rollback()
@@ -379,12 +379,6 @@ def master_shell():
     return _no_store(Response(render_template("stock/app.html", version=asset_version(), app="master")))
 
 
-@stock_bp.route(f"{TEAM}/print")
-@page_login_required
-def print_station():
-    return _no_store(Response(render_template("stock/print.html", version=asset_version(), app="team")))
-
-
 @stock_bp.route(f"{MASTER}/dashboard")
 @owner_page
 def dashboard():
@@ -539,11 +533,11 @@ def _photo_from_request() -> bytes:
         image.save(buffer, format="JPEG", quality=88)
         raw = buffer.getvalue()
     except Exception:
-        raise StockError("That file is not a photo.")
+        raise StockError("That file is not a photo.") from None
     try:
         return validate_image(raw)
     except ValueError as exc:
-        raise StockError(str(exc))
+        raise StockError(str(exc)) from None
 
 
 @stock_bp.route("/team/api/sync")
@@ -682,29 +676,6 @@ def api_exhibition(exhibition_id):
 @owner_api
 def api_close_exhibition(exhibition_id):
     return jsonify(stock.close_exhibition(_exhibition(exhibition_id)))
-
-
-@stock_bp.route("/team/api/print-jobs", methods=["GET", "POST"])
-@api
-def api_print_jobs():
-    if request.method == "POST":
-        return jsonify(stock.create_print_job(_json().get("codes")))
-    return jsonify(jobs=stock.pending_print_jobs())
-
-
-@stock_bp.route("/team/api/print-jobs/<int:job_id>/done", methods=["POST"])
-@api
-def api_print_job_done(job_id):
-    job = db.session.get(PrintJob, job_id)
-    if job is None:
-        raise StockError("That print job no longer exists.")
-    return jsonify(stock.finish_print_job(job))
-
-
-@stock_bp.route("/team/api/printer")
-@api
-def api_printer():
-    return jsonify(stock.printer_status())
 
 
 @stock_bp.route("/team/api/products/<dress_id>/photo", methods=["POST"])

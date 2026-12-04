@@ -4,7 +4,7 @@ import pytest
 from app import create_app
 from app.config import TestingConfig, config_map
 from app.extensions import db
-from app.models.stock import Piece, Sale, StockLocation
+from app.models.stock import Piece, Sale
 from app.services import stock_reports as reports
 from app.services import stock_service as stock
 

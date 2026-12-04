@@ -107,6 +107,8 @@ def month_costs(year: int, month: int) -> dict:
         saved = json.loads(Settings.get(_costs_key(year, month), "{}"))
     except (TypeError, ValueError):
         saved = {}
+    if not isinstance(saved, dict):  # a hand-edited setting such as null or []
+        saved = {}
     return {field: saved.get(field) if isinstance(saved.get(field), int) else None for field in COST_FIELDS}
 
 
@@ -164,9 +166,9 @@ def _stock_at(moments: list[datetime]) -> list[dict]:
                 periods.append([aware(at), None, reason])
             elif open_kind == "MISSING" or (open_kind == "SOLD" and reason == "RETURNED"):
                 periods[-1][1] = aware(at)
-    rows = db.session.query(Piece.id, Piece.cost_paise, Piece.received_at, Piece.sold_at, Piece.status).all()
+    rows = db.session.query(Piece.id, Piece.cost_paise, Piece.received_at, Piece.sold_at).all()
     out = [{"pieces": 0, "cost_paise": 0, "old_pieces": 0, "old_cost_paise": 0} for _ in moments]
-    for piece_id, cost, received, sold, status in rows:
+    for piece_id, cost, received, sold in rows:
         received, sold = aware(received), aware(sold)
         periods = gone_periods.get(piece_id, [])
         for index, moment in enumerate(moments):
@@ -455,7 +457,7 @@ def pieces_list(q: str = "", status: str = "", place: str = "") -> dict:
         try:
             place_id = int(place)
         except ValueError:
-            raise StockError("Choose a place from the list.")
+            raise StockError("Choose a place from the list.") from None
         if not 1 <= place_id <= 2147483647:
             raise StockError("Choose a place from the list.")
         query = query.filter(Piece.location_id == place_id)
@@ -551,16 +553,17 @@ def customers() -> dict:
         .one()
     )
     # The name given at each number's latest sale that had one.
+    # (later sales overwrite earlier ones in the dict)
     names = {}
     phones = [row[0] for row in rows]
     if phones:
-        for phone, name in (
-            db.session.query(Sale.customer_phone, Sale.customer_name)
+        names = {
+            phone: name
+            for phone, name in db.session.query(Sale.customer_phone, Sale.customer_name)
             .filter(Sale.customer_phone.in_(phones), Sale.customer_name != "", Sale.cancelled_at.is_(None))
             .order_by(Sale.sold_at, Sale.id)
             .all()
-        ):
-            names[phone] = name
+        }
     return {
         "total": known or 0,
         "limit": CUSTOMER_LIMIT,

@@ -3,7 +3,6 @@
 Replaces the previous S3-based storage. All images are stored as BYTEA
 in the Image model's `image_data` column and served via Flask endpoint.
 """
-from flask import current_app
 from app.extensions import db
 from app.models.image import Image
 
@@ -32,25 +31,7 @@ def get_image_url(image_id):
     return f"/img/{image_id}"
 
 
-def get_signed_url(storage_key, expires_in=900):
-    """Return URL to serve this image (no signing needed with DB storage)."""
-    image = Image.query.filter_by(storage_key=storage_key).first()
-    if image:
-        return get_image_url(image.id)
-    return ""
 
-
-def get_public_url(storage_key):
-    """Return the public URL for an image."""
-    image = Image.query.filter_by(storage_key=storage_key).first()
-    if image:
-        return get_image_url(image.id)
-    return ""
-
-
-def make_public(storage_key):
-    """No-op — all images served via Flask are public by endpoint."""
-    pass
 
 
 def delete(storage_key):

@@ -35,7 +35,7 @@ def register_cli(app):
             "whatsapp_number": current_app.config["DEFAULT_WHATSAPP_NUMBER"],
         }
         for key, value in defaults.items():
-            existing = Settings.query.get(key)
+            existing = db.session.get(Settings, key)
             if not existing:
                 db.session.add(Settings(key=key, value=str(value)))
         db.session.commit()
@@ -95,28 +95,6 @@ def register_cli(app):
             Settings.set("instagram_posts", json.dumps(insta_posts))
             db.session.commit()
             click.echo(f"Seeded {len(insta_posts)} Instagram posts.")
-
-    @app.cli.command("seed-admin")
-    @click.argument("telegram_user_id", type=int)
-    def seed_admin(telegram_user_id):
-        """Print instructions for adding an admin Telegram user ID."""
-        click.echo(
-            f"Add {telegram_user_id} to the TELEGRAM_ADMIN_IDS environment variable.\n"
-            f"Current admins: {current_app.config['TELEGRAM_ADMIN_IDS']}"
-        )
-
-    @app.cli.command("set-webhook")
-    def set_webhook():
-        """Register Telegram webhook URL."""
-        from app.services.telegram_service import set_webhook
-
-        token = current_app.config["TELEGRAM_BOT_TOKEN"]
-        secret = current_app.config["TELEGRAM_WEBHOOK_SECRET"]
-        app_url = current_app.config["APP_URL"].rstrip("/")
-        webhook_url = f"{app_url}/telegram/webhook/{token}"
-
-        result = set_webhook(webhook_url, secret_token=secret)
-        click.echo(f"Webhook set: {result}")
 
     @app.cli.command("create-product")
     @click.option("--title", required=True)

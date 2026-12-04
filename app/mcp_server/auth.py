@@ -129,7 +129,7 @@ class StoreAuthProvider:
         db.session.commit()
         return OAuthToken(
             access_token=access,
-            token_type="Bearer",
+            token_type="Bearer",  # noqa: S106 - the OAuth token type, not a secret
             expires_in=ACCESS_TTL,
             refresh_token=refresh,
             scope=" ".join(scopes),

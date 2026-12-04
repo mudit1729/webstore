@@ -123,7 +123,6 @@
     exList: [],
     exDetail: {},
     inv: { q: '', status: 'IN_STOCK', place: '', data: null, loading: false, error: '' },
-    printer: null,
     online: navigator.onLine !== false,
     busy: false,
     ui: {},
@@ -1084,10 +1083,13 @@
     </section>`;
   };
 
+  // Every bill message ends with the shop's website and Instagram.
+  const SHOP_LINKS = ['', 'See our latest pieces: https://www.rangoli-boutique.com', 'Instagram: https://www.instagram.com/rang_b2009/'];
+
   /**
    * The WhatsApp message: the bill itself (each piece, its size and price, the
-   * total and how it was paid). No GST and no link: the shop wants just the
-   * bill. WhatsApp shows *text* in bold.
+   * total and how it was paid), then the website and Instagram. No GST.
+   * WhatsApp shows *text* in bold.
    */
   function billMessage(sale) {
     const shop = (S.shop && S.shop.name) || 'Rangoli Boutique';
@@ -1104,6 +1106,7 @@
         'Brought back', ...back.map(line), '',
         'Taken instead', ...taken.map(line), '',
         moneyLine(sale, true),
+        ...SHOP_LINKS,
       ].join('\n');
     }
     return [
@@ -1112,6 +1115,7 @@
       ...(sale.items || []).map(line), '',
       `*Total ${inr(sale.total_paise)}*`,
       `Paid by ${sale.payment_label}`,
+      ...SHOP_LINKS,
     ].join('\n');
   }
 
@@ -1517,7 +1521,6 @@
   };
 
   // ── Master: one piece, and its place on the website ───────────────────
-  const dressOf = (code) => String(code).replace(/-[^-]*$/, '');
   S.piece = S.piece || {};
 
   async function loadPiece(code) {

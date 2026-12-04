@@ -21,17 +21,6 @@ class Config:
         "pool_pre_ping": True,
     }
 
-    REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379/0")
-
-    # Telegram
-    TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
-    TELEGRAM_WEBHOOK_SECRET = os.environ.get("TELEGRAM_WEBHOOK_SECRET", "")
-    TELEGRAM_ADMIN_IDS = [
-        int(x.strip())
-        for x in os.environ.get("TELEGRAM_ADMIN_IDS", "").split(",")
-        if x.strip()
-    ]
-
     # S3
     S3_ENDPOINT_URL = os.environ.get("S3_ENDPOINT_URL", "")
     S3_ACCESS_KEY = os.environ.get("S3_ACCESS_KEY", "")
@@ -40,7 +29,7 @@ class Config:
     S3_REGION = os.environ.get("S3_REGION", "auto")
     S3_PUBLIC_URL = os.environ.get("S3_PUBLIC_URL", "")
 
-    # Gemini AI
+    # Gemini (reads supplier bills)
     GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 
     # App
@@ -53,7 +42,7 @@ class Config:
     MCP_OWNER_PASSWORD = os.environ.get("MCP_OWNER_PASSWORD", "")
     MCP_API_KEYS = os.environ.get("MCP_API_KEYS", "")
 
-    # Rangoli Stock phone app (/stock): off until STOCK_PASSWORD is set.
+    # Rangoli Team and Master apps (/team, /master): off until STOCK_PASSWORD is set.
     # The phone stays signed in for PERMANENT_SESSION_LIFETIME; changing the
     # password signs every phone out.
     STOCK_PASSWORD = os.environ.get("STOCK_PASSWORD", "")
@@ -85,7 +74,6 @@ class DevelopmentConfig(Config):
         "DATABASE_URL", "sqlite:///rangoli_dev.db"
     )
     SQLALCHEMY_ENGINE_OPTIONS = {}  # SQLite doesn't support pool_size
-    REDIS_URL = os.environ.get("REDIS_URL", "")  # optional in dev
 
 
 class ProductionConfig(Config):
@@ -99,15 +87,10 @@ class ProductionConfig(Config):
         import logging
         import sys
 
-        assert app.config["SECRET_KEY"] != "dev-secret-change-me", (
-            "SECRET_KEY must be set in production"
-        )
-        assert app.config["TELEGRAM_BOT_TOKEN"], (
-            "TELEGRAM_BOT_TOKEN must be set"
-        )
-        assert app.config["TELEGRAM_WEBHOOK_SECRET"], (
-            "TELEGRAM_WEBHOOK_SECRET must be set"
-        )
+        # Real checks, not asserts: `python -O` strips asserts, and the site
+        # must never start with the public default key (it signs the cookies).
+        if app.config["SECRET_KEY"] in ("", None, "dev-secret-change-me"):
+            raise RuntimeError("SECRET_KEY must be set in production")
 
         # Stream logs to stdout for Railway
         handler = logging.StreamHandler(sys.stdout)
@@ -125,7 +108,6 @@ class TestingConfig(Config):
     TESTING = True
     SQLALCHEMY_DATABASE_URI = "sqlite:///:memory:"
     SQLALCHEMY_ENGINE_OPTIONS = {}
-    REDIS_URL = "redis://localhost:6379/1"
 
 
 config_map = {

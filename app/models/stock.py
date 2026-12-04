@@ -199,7 +199,8 @@ class StockCount(db.Model):
 
 
 class PrintJob(db.Model):
-    """Tags waiting for the shop laptop's label printer."""
+    """Tags once sent to the old laptop print page. Nothing uses it any more;
+    the table stays so its old rows are kept."""
 
     __tablename__ = "stock_print_jobs"
 

@@ -33,3 +33,9 @@ Thumbs.db
 
 # Claude Code (local dev config)
 .claude/
+
+# Test and lint output
+.coverage
+htmlcov/
+.pytest_cache/
+.ruff_cache/

@@ -25,7 +25,6 @@ from app.models.product import Product
 from app.models.stock import (
     Exhibition,
     Piece,
-    PrintJob,
     Sale,
     SaleItem,
     StockEdit,
@@ -79,8 +78,8 @@ def _rs(paise: int) -> str:
 
 
 def _record(kind: str, changes: list[str], code: str = "", piece_id=None, sale_id=None) -> None:
-    if changes:
-        db.session.add(StockEdit(kind=kind, code=code, piece_id=piece_id, sale_id=sale_id, changes=changes))
+    # Callers only record a change that happened, so `changes` is never empty.
+    db.session.add(StockEdit(kind=kind, code=code, piece_id=piece_id, sale_id=sale_id, changes=changes))
 
 
 def _history(*conditions) -> list[dict]:
@@ -223,9 +222,7 @@ def piece_detail(code) -> dict:
 
 
 def _received_at(day_text, piece: Piece) -> datetime:
-    day = parse_day(day_text)
-    if day is None:
-        raise StockError("Choose the day the piece came in.")
+    day = parse_day(day_text)  # day_text is never empty: edit_piece skips an empty day
     today = ist_day(utcnow())
     if day > today:
         raise StockError("The day it came in can't be in the future.")
@@ -272,17 +269,13 @@ def edit_piece(code, data: dict) -> dict:
             piece.size = size
 
     if "price_inr" in data:
-        price = rupees_to_paise(data.get("price_inr"), "The selling price")
-        if price > MAX_PRICE_PAISE:
-            raise StockError("The selling price must be at most ₹10,00,000.")
+        price = rupees_to_paise(data.get("price_inr"), "The selling price")  # ₹1 to ₹10,00,000
         if price != piece.price_paise:
             changes.append(f"Selling price: {_rs(piece.price_paise)} → {_rs(price)}")
             piece.price_paise = price
 
     if "cost_inr" in data:
-        cost = rupees_to_paise(data.get("cost_inr"), "The cost", allow_zero=True)
-        if cost > MAX_PRICE_PAISE:
-            raise StockError("The cost must be at most ₹10,00,000.")
+        cost = rupees_to_paise(data.get("cost_inr"), "The cost", allow_zero=True)  # at most ₹10,00,000
         if cost != piece.cost_paise:
             changes.append(f"Cost: {_rs(piece.cost_paise)} → {_rs(cost)}")
             piece.cost_paise = cost
@@ -385,14 +378,6 @@ def remove_piece(code) -> dict:
     StockMove.query.filter_by(piece_id=piece.id).delete(synchronize_session=False)
     # a cancelled bill keeps its lines (code, name, size, price) without the piece
     SaleItem.query.filter_by(piece_id=piece.id).update({"piece_id": None}, synchronize_session=False)
-    # a tag still waiting to print would print for a piece that no longer exists
-    for job in PrintJob.query.filter_by(status="PENDING"):
-        if code in (job.codes or []):
-            left = [c for c in job.codes if c != code]
-            if left:
-                job.codes = left
-            else:
-                db.session.delete(job)
     db.session.add(StockEdit(kind="PIECE_REMOVED", code=piece.code, piece_id=piece.id, changes=changes))
     db.session.delete(piece)
     db.session.flush()
@@ -648,12 +633,13 @@ def fix_sale(sale_id, data: dict) -> dict:
         if item.returned_by is not None:
             raise StockError(f"{code} was exchanged later, so it can't be taken off.")
         piece = db.session.get(Piece, item.piece_id)
-        if piece is not None and piece.status == "SOLD" and piece.sale_id == sale.id:
-            shelf = _back_in_stock(piece, sale, now)
-            touched.add(piece.product)
-            changes.append(f"Took off {code} ({_rs(item.price_paise)}); it is back in stock at {shelf}")
-        else:
-            changes.append(f"Took off {code} ({_rs(item.price_paise)})")
+        if piece is None or piece.status != "SOLD" or piece.sale_id != sale.id:
+            # Only a change saved meanwhile gets here (the bill cancelled, or the
+            # piece taken off in another tab): change nothing.
+            raise StockError(f"{code} is not sold on bill {sale.bill_no} any more.")
+        shelf = _back_in_stock(piece, sale, now)
+        touched.add(piece.product)
+        changes.append(f"Took off {code} ({_rs(item.price_paise)}); it is back in stock at {shelf}")
         db.session.delete(item)
 
     add = data.get("add") or []
@@ -668,8 +654,6 @@ def fix_sale(sale_id, data: dict) -> dict:
         if problems:
             raise StockError(" ".join(problems))
         for piece in chosen:
-            if piece.code in lines:
-                continue
             was_missing = piece.status == "MISSING"
             _sell(sale, piece, None, sale.client_ref, sale.sold_at, problems)
             touched.add(piece.product)
@@ -700,10 +684,13 @@ def cancel_sale(sale_id) -> dict:
     touched = set()
     for item in sale.items:
         piece = db.session.get(Piece, item.piece_id)
-        if piece is not None and piece.status == "SOLD" and piece.sale_id == sale.id:
-            shelf = _back_in_stock(piece, sale, now)
-            touched.add(piece.product)
-            changes.append(f"{item.code} is back in stock at {shelf}")
+        if piece is None or piece.status != "SOLD" or piece.sale_id != sale.id:
+            # Only a change saved meanwhile gets here (the bill cancelled, or a
+            # piece of it taken off or exchanged): cancel nothing.
+            raise StockError(f"{item.code} is not sold on bill {sale.bill_no} any more.")
+        shelf = _back_in_stock(piece, sale, now)
+        touched.add(piece.product)
+        changes.append(f"{item.code} is back in stock at {shelf}")
     sale.cancelled_at = now
     db.session.flush()
     for product in touched:

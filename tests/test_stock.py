@@ -425,13 +425,10 @@ def _jpeg():
 def test_tags_and_photo_publish(ctx):
     saved = make_bill()
     product = Product.query.filter_by(dress_id=saved["products"][0]["dress_id"]).one()
-    job = stock.create_print_job(saved["codes"])
-    assert [l["code"] for l in job["labels"]] == saved["codes"]
-
     stock.set_product_photo(product, _jpeg())
     assert product.status == "DRAFT"  # no printed tag yet
-    from app.models.stock import PrintJob
-    stock.finish_print_job(db.session.get(PrintJob, job["id"]))
+    stock.mark_tags_printed(product.pieces.all(), stock.utcnow())
+    db.session.commit()
     db.session.refresh(product)
     assert product.status == "PUBLISHED"
     assert all(p.tag_printed_at for p in product.pieces)
@@ -537,9 +534,6 @@ def test_api_flow_over_http(client, app):
     assert "36ABCDE1234F1Z5" not in page.text and "GST" not in page.text and result["sale"]["bill_no"] in page.text
     assert app.test_client().get("/bill/not-a-real-token").status_code == 404
 
-    jobs = client.get("/team/api/print-jobs").json["jobs"]
-    assert jobs == [] or all("labels" in j for j in jobs)
-    assert client.get("/team/api/printer").json["ready"] is True
 
     bad_photo = client.post(f"/team/api/products/{saved.json['products'][0]['dress_id']}/photo", headers=headers,
                             data={"photo": (io.BytesIO(b"not a photo"), "x.jpg")}, content_type="multipart/form-data")
@@ -676,7 +670,6 @@ def test_old_stock_links_still_work(client):
     for old, new in [
         ("/stock", "/team"),
         ("/stock/", "/team"),
-        ("/stock/print", "/team/print"),
         ("/stock/login?next=/stock", "/team/login?next=/stock"),
         ("/stock/tag/D-1001-1.svg", "/team/tag/D-1001-1.svg"),
         ("/stock/api/home", "/team/api/home"),

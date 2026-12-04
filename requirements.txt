@@ -1,6 +1,5 @@
 # Flask core
 Flask==3.1.0
-gunicorn==23.0.0
 
 # ASGI server: serves the Flask site and the MCP server together (app/asgi.py)
 uvicorn==0.55.0
@@ -18,27 +17,15 @@ Flask-Migrate==4.1.0
 psycopg2-binary==2.9.10
 SQLAlchemy==2.0.36
 
-# Redis + Queue
-redis==5.2.1
-rq==2.1.0
-
-# Telegram
+# MCP photo downloads
 httpx==0.28.1
 
-# AI
+# Gemini (bill reader) and images
 google-generativeai==0.8.4
 Pillow==11.1.0
-
-# Security
-flask-limiter==3.9.0
 
 # Static files in production
 whitenoise==6.8.2
 
 # Utilities
 python-dotenv==1.0.1
-
-# Testing
-pytest==8.3.4
-pytest-flask==1.3.0
-factory-boy==3.3.1

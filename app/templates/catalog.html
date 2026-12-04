@@ -2,6 +2,10 @@
 
 {% block title %}Collection — Rangoli Boutique{% endblock %}
 
+{% block head_extra %}
+<link rel="stylesheet" href="{{ asset('css/phone.css') }}" media="(max-width: 767px)">
+{% endblock %}
+
 {% block content %}
 <section class="catalog container">
 
@@ -107,4 +111,10 @@
     {% endif %}
 
 </section>
+{% endblock %}
+
+{% block scripts %}
+{# On a phone, js/phone.js asks what the shopper wants, then shows it as cards to swipe or a grid. #}
+<script type="application/json" id="phone-data">{{ phone | tojson }}</script>
+<script src="{{ asset('js/phone.js') }}" defer></script>
 {% endblock %}

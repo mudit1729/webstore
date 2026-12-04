@@ -2,7 +2,7 @@
 
 `https://www.rangoli-boutique.com/mcp` lets AI agents (ChatGPT, Gemini CLI, Claude)
 search, add and update products in the store database: the same products the
-website and the Telegram bot use.
+website shows.
 
 ## Tools
 
