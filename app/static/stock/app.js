@@ -975,8 +975,8 @@
 
   /**
    * The WhatsApp message: the bill itself (each piece, its size and price, the
-   * total with its GST, how it was paid), then the link to the full GST bill.
-   * WhatsApp shows *text* in bold.
+   * total and how it was paid). No GST and no link: the shop wants just the
+   * bill. WhatsApp shows *text* in bold.
    */
   function billMessage(sale) {
     const shop = (S.shop && S.shop.name) || 'Rangoli Boutique';
@@ -993,10 +993,8 @@
       '',
       ...pieces,
       '',
-      `*Total ${inr(sale.total_paise)}*${sale.gst_paise ? ` (includes GST ${inr(sale.gst_paise)})` : ''}`,
+      `*Total ${inr(sale.total_paise)}*`,
       `Paid by ${sale.payment_label}`,
-      '',
-      `Full GST bill: ${sale.bill_url}`,
     ].join('\n');
   }
 
@@ -1011,7 +1009,7 @@
       const wa = `https://wa.me/${digits(saved.customer_phone)}?text=${encodeURIComponent(billMessage(saved))}`;
       bill = `<p>Bill <strong>${esc(saved.bill_no)}</strong>${saved.customer_name ? ` for ${esc(saved.customer_name)}` : ''}, paid by ${esc(saved.payment_label)}.</p>
         <a class="btn btn-primary btn-block btn-big" href="${esc(wa)}" target="_blank" rel="noopener">Send the bill on WhatsApp</a>
-        <p class="small muted">Opens WhatsApp with the bill and its link ready to send. <a href="${esc(saved.bill_url)}" target="_blank" rel="noopener">See the bill</a></p>`;
+        <p class="small muted">Opens WhatsApp with the bill ready to send. <a href="${esc(saved.bill_url)}" target="_blank" rel="noopener">See the bill</a></p>`;
     } else if (saved) {
       bill = `<p>Bill <strong>${esc(saved.bill_no)}</strong>${saved.customer_name ? ` for ${esc(saved.customer_name)}` : ''}, paid by ${esc(saved.payment_label)}. No WhatsApp number was given.</p>
         <p class="small muted"><a href="${esc(saved.bill_url)}" target="_blank" rel="noopener">See the bill</a></p>`;
