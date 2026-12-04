@@ -206,8 +206,6 @@ def test_dashboard_over_http(app):
     sections = ["Inventory", "Suppliers", "Customers", "Exhibitions", "Business stats", "Settings"]
     at = [page.text.index(f'">{name}</a>') for name in sections]
     assert at == sorted(at)
-    places = client.get("/team/api/locations")
-    assert places.status_code == 200 and places.json["locations"]
     month = client.get("/team/api/reports/month?month=2026-10")
     assert month.status_code == 200 and month.json["pieces_sold"] == 3
     assert client.get("/team/api/reports/month?month=nope").status_code == 400

@@ -1451,7 +1451,7 @@
         ${tile({ to: 'exhibitions' }, ICON.show, 'Exhibitions', 'Pieces out and back')}
         ${tile({ to: 'stats' }, ICON.chart, 'Business stats', 'Profit, sales and bills')}
         ${tile({ to: 'website' }, ICON.globe, 'Website', 'Visitors, WhatsApp taps')}
-        ${tile({ to: 'settings' }, ICON.sliders, 'Settings', 'Racks and bill details')}
+        ${tile({ to: 'settings' }, ICON.sliders, 'Settings', 'Bill details and this phone')}
       </nav>
       ${attention.length ? `<section class="stack tight" aria-labelledby="attn"><h2 class="section-title" id="attn">Needs attention</h2><div class="list">${attention.join('')}</div></section>` : (m ? '' : '<p class="muted small">Loading…</p>')}
     </section>`;
@@ -2370,17 +2370,12 @@
   // ── Master: settings ──────────────────────────────────────────────────
   SCREENS.settings = () => {
     const shop = S.shop || {};
-    const places = S.locations.filter((l) => l.kind !== 'EXHIBITION');
     return `<section class="screen">${switcher('master')}${topBar('Settings', { back: 'master' })}
       <form class="card stack" data-form="shop"><h2 class="section-title">On the customer's bill</h2>
         <label class="field"><span>Shop name</span><input type="text" name="name" value="${esc(shop.name || 'Rangoli Boutique')}"></label>
         <label class="field"><span>Address</span><input type="text" name="address" value="${esc(shop.address || '')}"></label>
         <label class="field"><span>Phone</span><input type="tel" name="phone" value="${esc(shop.phone || '')}"></label>
         <button class="btn btn-primary" type="submit">Save shop details</button></form>
-      <section class="stack tight"><h2 class="section-title">Racks and rooms</h2>
-        <div class="list">${places.map((l) => `<div class="item"><span class="what">${esc(l.name)}</span><span class="small muted">${l.kind === 'STORE' ? 'Store room' : 'Shop'}</span></div>`).join('')}</div>
-        <form class="row" data-form="place"><input type="text" name="name" placeholder="e.g. Rack 4 · Sarees" class="grow" style="flex:1 1 12rem">
-          <button class="btn" type="submit">Add</button></form></section>
       <section class="card soft stack"><h2 class="section-title">Two addresses</h2>
         <p class="small"><strong>www.rangoli-boutique.com/master</strong> is this Master. On the shop laptop it opens with more room, with the same sections.</p>
         <p class="small"><strong>www.rangoli-boutique.com/team</strong> is Stock in and Sale, for everyone in the shop. It never shows Master.</p>
@@ -2914,15 +2909,6 @@
       try {
         S.shop = await api('/team/api/shop', { method: 'POST', json: Object.fromEntries(new FormData(form)) });
         save('shop'); toast('Shop details saved.'); render();
-      } catch (e) { toast(e.message, true); }
-    },
-    place: async (form) => {
-      try {
-        await api('/team/api/locations', { method: 'POST', json: Object.fromEntries(new FormData(form)) });
-        await syncNow({ home: false });
-        form.reset();
-        render();
-        toast('Added.');
       } catch (e) { toast(e.message, true); }
     },
     logout: () => {

@@ -643,11 +643,9 @@ def api_save_bill():
     return jsonify(stock.save_bill(_json()))
 
 
-@stock_bp.route("/team/api/locations", methods=["GET", "POST"])
+@stock_bp.route("/team/api/locations", methods=["POST"])
 @owner_api
 def api_add_location():
-    if request.method == "GET":
-        return jsonify(locations=stock.list_locations())
     data = _json()
     return jsonify(stock.add_location(data.get("name", ""), data.get("kind", "SHOP")))
 

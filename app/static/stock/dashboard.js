@@ -852,12 +852,11 @@
   }
 
   // ── settings ────────────────────────────────────────────────────────
-  async function showSettings(message) {
-    if (!message) view.innerHTML = '<p class="boot">Loading…</p>';
+  async function showSettings() {
+    view.innerHTML = '<p class="boot">Loading…</p>';
     try {
-      const [shop, { locations }] = await Promise.all([api('/team/api/shop'), api('/team/api/locations')]);
+      const shop = await api('/team/api/shop');
       if (current !== 'settings') return;
-      const places = locations.filter((l) => l.kind !== 'EXHIBITION');
       view.innerHTML = `<div class="dash-title"><h1>Settings</h1></div>
         <div class="panels two">
           ${panel('set-bill', "On the customer's bill", `<form class="stack" data-form="shop">
@@ -865,16 +864,10 @@
             <label class="field"><span>Address</span><input type="text" name="address" value="${esc(shop.address || '')}"></label>
             <label class="field"><span>Phone</span><input type="tel" name="phone" value="${esc(shop.phone || '')}"></label>
             <div class="row"><button class="btn btn-primary btn-small" type="submit">Save shop details</button><p id="shop-msg" class="msg small" role="status"></p></div></form>`)}
-          ${panel('set-racks', 'Racks and rooms', `<div class="rows">${places.map((l) => `<div class="spread"><span>${esc(l.name)}</span><span class="small muted">${l.kind === 'STORE' ? 'Store room' : 'Shop'}</span></div>`).join('')}</div>
-            <form class="row" data-form="place" style="align-items:flex-end"><label class="field grow"><span>New rack or room</span><input type="text" name="name" placeholder="e.g. Rack 4 · Sarees" required></label>
-              <button class="btn btn-small" type="submit">Add</button></form>
-            <p id="place-msg" class="msg small${message ? ' ok' : ''}" role="status">${esc(message || '')}</p>`)}
-        </div>
-        <div class="panels two">
-          ${panel('set-apps', 'Two addresses', `<p class="small"><strong>www.rangoli-boutique.com/master</strong> is Master: this page on a laptop, the seven tiles on a phone. Both ask for the owner password.</p>
+          ${panel('set-apps', 'Two addresses', `<p class="small"><strong>www.rangoli-boutique.com/master</strong> is Master: this page on a laptop, the tiles on a phone. Both ask for the owner password.</p>
             <p class="small"><strong>www.rangoli-boutique.com/team</strong> is Stock in and Sale, for everyone in the shop. It never shows Master.</p>
-            <div class="row"><a class="btn btn-small" href="/team">Open Stock in and Sale</a></div>`)}
-          ${panel('set-out', 'This laptop', `<form method="post" action="/team/logout"><button class="btn btn-small btn-quiet" type="submit">Sign out of this laptop</button></form>`)}
+            <div class="row"><a class="btn btn-small" href="/team">Open Stock in and Sale</a>
+              <form method="post" action="/team/logout"><button class="btn btn-small btn-quiet" type="submit">Sign out of this laptop</button></form></div>`)}
         </div>`;
     } catch (err) {
       if (current === 'settings') view.innerHTML = problem(err.message, 'reloadView');
@@ -891,16 +884,6 @@
       flash('shop-msg', err.message, true);
     }
     button.disabled = false;
-  }
-
-  async function addPlace(form) {
-    const name = form.name.value.trim();
-    try {
-      const place = await api('/team/api/locations', { name });
-      showSettings(`Added ${place.name}.`);
-    } catch (err) {
-      flash('place-msg', err.message, true);
-    }
   }
 
   // ── routing ─────────────────────────────────────────────────────────
@@ -984,7 +967,6 @@
     else if (form.dataset.form === 'words') postPiece({ description: form.description.value }, form, 'pc-words-msg');
     else if (form.dataset.form === 'sale') saveSale(form);
     else if (form.dataset.form === 'shop') saveShop(form);
-    else if (form.dataset.form === 'place') addPlace(form);
   });
 
   // A whole row is clickable; the code button inside it is what the keyboard reaches.

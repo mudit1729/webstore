@@ -278,7 +278,7 @@ def test_places_and_shows_from_master(app):
     assert room.json == {"id": room.json["id"], "name": "Back room", "kind": "STORE", "active": True}
     twice = client.post("/team/api/locations", json={"name": "BACK ROOM"}, headers=HEADERS)
     assert twice.status_code == 400 and twice.json == {"error": "There is already a place called BACK ROOM."}
-    assert room.json in client.get("/team/api/locations").json["locations"]
+    assert room.json in client.get("/team/api/sync").json["locations"]
 
     unnamed = client.post("/team/api/exhibitions", json={"name": " "}, headers=HEADERS)
     assert unnamed.status_code == 400 and unnamed.json == {"error": "Give the exhibition a name."}
