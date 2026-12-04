@@ -402,8 +402,8 @@ def manifest():
         "start_url": "/stock",
         "scope": "/stock",
         "display": "standalone",
-        "background_color": "#f5f6f8",
-        "theme_color": "#f5f6f8",
+        "background_color": "#ffffff",
+        "theme_color": "#ffffff",
         "icons": [
             {"src": "/static/stock/icon-192.png", "sizes": "192x192", "type": "image/png"},
             {"src": "/static/stock/icon-512.png", "sizes": "512x512", "type": "image/png"},
@@ -436,6 +436,8 @@ def customer_bill(token):
         day=stock.ist_day(sale.sold_at),
         inr=format_inr,
         payments=stock.PAYMENTS,
+        phone=reports.format_phone,
+        ist_day=stock.ist_day,
     ))
     response.headers["X-Robots-Tag"] = "noindex"
     response.headers["Cache-Control"] = "private, no-cache"
@@ -483,6 +485,13 @@ def api_sync():
 @api
 def api_home():
     return jsonify(stock.home_stats(owner=False))
+
+
+@stock_bp.route("/stock/api/sales/find")
+@api
+def api_find_bills():
+    # The Exchange screen: a scanned tag, bill number, WhatsApp number or name.
+    return jsonify(bills=stock.find_bills(request.args.get("q", "")))
 
 
 @stock_bp.route("/stock/api/master")

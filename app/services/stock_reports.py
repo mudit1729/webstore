@@ -13,7 +13,7 @@ import re
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 
-from sqlalchemy import func, or_
+from sqlalchemy import case, func, or_
 
 from app.extensions import db
 from app.models.product import Product
@@ -124,6 +124,13 @@ def save_month_costs(data: dict) -> dict:
 
 
 # ── stock on a given day ───────────────────────────────────────────────
+# A piece counts once per line sold; a piece brought back on an exchange
+# counts minus one, so it is not counted as sold twice.
+SIGNED_PIECES = func.sum(case((SaleItem.returned_item_id.isnot(None), -1), else_=1))
+NOT_EXCHANGE = func.sum(case((Sale.exchange_of_id.is_(None), 1), else_=0))
+HOME = "Home"  # sales made at the shop, not at an exhibition
+
+
 def _stock_at(moments: list[datetime]) -> list[dict]:
     """Pieces in stock at each moment, with those older than UNSOLD_DAYS.
 
@@ -131,22 +138,31 @@ def _stock_at(moments: list[datetime]) -> list[dict]:
     missing it does not count: a "MISSING" move opens a missing period and the
     next later move of any other reason (found, counted, moved, sold) closes it,
     so a piece found or sold later still stays out of the months it was gone.
+    A piece sold and later brought back on an exchange is out of stock from
+    the sale ("SOLD") until it came back ("RETURNED").
     """
-    missing_ids = [row[0] for row in db.session.query(StockMove.piece_id).filter(StockMove.reason == "MISSING").distinct()]
+    gone_ids = [
+        row[0] for row in
+        db.session.query(StockMove.piece_id).filter(StockMove.reason.in_(["MISSING", "RETURNED"])).distinct()
+    ]
     gone_periods: dict[int, list[list]] = {}
-    if missing_ids:
+    if gone_ids:
         moves = (
             db.session.query(StockMove.piece_id, StockMove.reason, StockMove.at)
-            .filter(StockMove.piece_id.in_(missing_ids))
+            .filter(StockMove.piece_id.in_(gone_ids))
             .order_by(StockMove.at, StockMove.id)
             .all()
         )
         for piece_id, reason, at in moves:
             periods = gone_periods.setdefault(piece_id, [])
-            if reason == "MISSING":
-                if not periods or periods[-1][1] is not None:
-                    periods.append([aware(at), None])
-            elif periods and periods[-1][1] is None:
+            open_kind = periods[-1][2] if periods and periods[-1][1] is None else None
+            if reason in ("MISSING", "SOLD"):
+                if open_kind == reason:
+                    continue
+                if open_kind:
+                    periods[-1][1] = aware(at)
+                periods.append([aware(at), None, reason])
+            elif open_kind == "MISSING" or (open_kind == "SOLD" and reason == "RETURNED"):
                 periods[-1][1] = aware(at)
     rows = db.session.query(Piece.id, Piece.cost_paise, Piece.received_at, Piece.sold_at, Piece.status).all()
     out = [{"pieces": 0, "cost_paise": 0, "old_pieces": 0, "old_cost_paise": 0} for _ in moments]
@@ -158,7 +174,7 @@ def _stock_at(moments: list[datetime]) -> list[dict]:
                 continue
             if sold is not None and sold < moment:
                 continue
-            if any(start < moment and (end is None or end >= moment) for start, end in periods):
+            if any(start < moment and (end is None or end >= moment) for start, end, _ in periods):
                 continue
             totals = out[index]
             totals["pieces"] += 1
@@ -223,7 +239,7 @@ def month_report(month: str | None = None) -> dict:
     for rate, pieces, price, taxable, gst, cost in (
         db.session.query(
             SaleItem.gst_rate,
-            func.count(SaleItem.id),
+            SIGNED_PIECES,
             func.coalesce(func.sum(SaleItem.price_paise), 0),
             func.coalesce(func.sum(SaleItem.taxable_paise), 0),
             func.coalesce(func.sum(SaleItem.gst_paise), 0),
@@ -243,7 +259,8 @@ def month_report(month: str | None = None) -> dict:
     gst = sum(r["gst_paise"] for r in rates)
     cost = sum(r["cost_paise"] for r in rates)
     pieces_sold = sum(r["pieces"] for r in rates)
-    bills = Sale.query.filter(*in_month).count()
+    bills = Sale.query.filter(*in_month, Sale.exchange_of_id.is_(None)).count()
+    exchanges = Sale.query.filter(*in_month, Sale.exchange_of_id.isnot(None)).count()
 
     # Exhibitions: a show's stall fee belongs to the month it starts in
     exhibitions = Exhibition.query.order_by(Exhibition.start_date, Exhibition.id).all()
@@ -253,7 +270,7 @@ def month_report(month: str | None = None) -> dict:
     where_rows = (
         db.session.query(
             Sale.exhibition_id,
-            func.count(SaleItem.id),
+            SIGNED_PIECES,
             func.coalesce(func.sum(SaleItem.price_paise), 0),
             func.coalesce(func.sum(SaleItem.taxable_paise - SaleItem.cost_paise), 0),
         )
@@ -265,7 +282,7 @@ def month_report(month: str | None = None) -> dict:
     sold_at = {ex_id: (pieces, int(paise), int(margin)) for ex_id, pieces, paise, margin in where_rows}
     counter = sold_at.get(None, (0, 0, 0))
     where = [{
-        "name": "Shop counter", "exhibition_id": None, "pieces": counter[0],
+        "name": HOME, "exhibition_id": None, "pieces": counter[0],
         "sales_paise": counter[1], "margin_paise": counter[2], "fee_paise": None, "fee_month": None,
     }]
     for ex in exhibitions:
@@ -314,6 +331,7 @@ def month_report(month: str | None = None) -> dict:
         "cost_paise": cost,
         "pieces_sold": pieces_sold,
         "bills": bills,
+        "exchanges": exchanges,
         "margin_paise": margin,
         "stall_fees_paise": stall_fees,
         "costs": costs,
@@ -496,12 +514,14 @@ def pieces_list(q: str = "", status: str = "", place: str = "") -> dict:
 def format_phone(digits: str) -> str:
     if len(digits) == 12 and digits.startswith("91"):
         return f"+91 {digits[2:7]} {digits[7:]}"
+    if len(digits) == 11 and digits.startswith("1"):  # the US and Canada
+        return f"+1 {digits[1:4]} {digits[4:7]} {digits[7:]}"
     return f"+{digits}" if digits else ""
 
 
 def customers() -> dict:
     pieces = dict(
-        db.session.query(Sale.customer_phone, func.count(SaleItem.id))
+        db.session.query(Sale.customer_phone, SIGNED_PIECES)
         .join(SaleItem, SaleItem.sale_id == Sale.id)
         .filter(Sale.customer_phone != "")
         .group_by(Sale.customer_phone)
@@ -510,7 +530,7 @@ def customers() -> dict:
     rows = (
         db.session.query(
             Sale.customer_phone,
-            func.count(Sale.id),
+            NOT_EXCHANGE,
             func.coalesce(func.sum(Sale.total_paise), 0),
             func.min(Sale.sold_at),
             func.max(Sale.sold_at),
@@ -523,7 +543,7 @@ def customers() -> dict:
     )
     known = db.session.query(func.count(func.distinct(Sale.customer_phone))).filter(Sale.customer_phone != "").scalar()
     walk_in_bills, walk_in_paise = (
-        db.session.query(func.count(Sale.id), func.coalesce(func.sum(Sale.total_paise), 0))
+        db.session.query(func.coalesce(NOT_EXCHANGE, 0), func.coalesce(func.sum(Sale.total_paise), 0))
         .filter(Sale.customer_phone == "")
         .one()
     )
@@ -547,8 +567,8 @@ def customers() -> dict:
                 "phone": format_phone(phone),
                 "name": names.get(phone, ""),
                 "wa": phone,
-                "bills": bills,
-                "pieces": pieces.get(phone, 0),
+                "bills": int(bills or 0),
+                "pieces": int(pieces.get(phone, 0) or 0),
                 "spent_paise": int(spent),
                 "first": ist_day(first_at).isoformat(),
                 "last": ist_day(last_at).isoformat(),
@@ -587,12 +607,18 @@ def sales_csv(month: str) -> str:
         "Value before GST (Rs)", "GST (Rs)", "Price with GST (Rs)", "Paid by", "Where",
     ])
     for sale in sales:
-        where = names.get(sale.exhibition_id, "Shop counter")
+        where = names.get(sale.exhibition_id, HOME)
+        paid = PAYMENTS.get(sale.payment, sale.payment)
+        if sale.total_paise < 0:
+            paid = f"Given back by {paid}"
         for item in sale.items:
+            description = item.description
+            if item.returned_item_id is not None:
+                description = f"Brought back from bill {item.returned_item.sale.bill_no}: {description}"
             writer.writerow([
-                _text(sale.bill_no), ist_day(sale.sold_at).isoformat(), _text(item.code), _text(item.description),
+                _text(sale.bill_no), ist_day(sale.sold_at).isoformat(), _text(item.code), _text(description),
                 _text(item.hsn), _text(item.size), item.gst_rate, _rupees(item.taxable_paise), _rupees(item.gst_paise),
-                _rupees(item.price_paise), PAYMENTS.get(sale.payment, sale.payment), _text(where),
+                _rupees(item.price_paise), paid, _text(where),
             ])
     return out.getvalue()
 

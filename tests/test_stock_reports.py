@@ -107,7 +107,7 @@ def test_october_profit_and_gst(ctx):
     assert r["profit_paise"] == r["margin_paise"] - 1_000_000
 
     where = {w["name"]: w for w in r["where"]}
-    assert where["Shop counter"]["pieces"] == 2 and where["Shop counter"]["fee_paise"] is None
+    assert where["Home"]["pieces"] == 2 and where["Home"]["fee_paise"] is None
     assert where["Hilife"]["sales_paise"] == 350_000 and where["Hilife"]["fee_paise"] == 1_000_000
 
     # Credit: 5% GST on 4 suits at ₹2,095 and 2 kurtis at ₹900
@@ -179,7 +179,7 @@ def test_suppliers_pieces_customers(ctx):
 def test_csv_files(ctx):
     rows = list(csv.reader(io.StringIO(reports.sales_csv("2026-10").lstrip("﻿"))))
     assert rows[0][0] == "Bill no" and len(rows) == 4  # header + 3 pieces
-    assert {r[11] for r in rows[1:]} == {"Shop counter", "Hilife"}
+    assert {r[11] for r in rows[1:]} == {"Home", "Hilife"}
     assert sum(float(r[9]) for r in rows[1:]) == 9100.0
     purchases = list(csv.reader(io.StringIO(reports.purchases_csv("2026-10").lstrip("﻿"))))
     assert purchases[1][:5] == ["Manya Fashions", "24ABCDE1234F1Z5", "405", "2026-10-03", "6"]

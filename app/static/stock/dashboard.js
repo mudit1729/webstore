@@ -92,8 +92,8 @@
     const short = r.label.split(' ')[0];
     const costsMissing = Object.entries(r.costs).filter(([, v]) => v === null).map(([k]) => (k === 'staff' ? 'staff' : 'rent'));
     const shows = r.where.filter((w) => w.exhibition_id && w.pieces).map((w) => w.name);
-    const places = ['Shop counter', ...shows];
-    const placesText = places.length > 3 ? `Shop counter and ${shows.length} exhibitions` : places.join(', ').replace(/, ([^,]*)$/, ' and $1');
+    const places = ['Home', ...shows];
+    const placesText = places.length > 3 ? `Home and ${shows.length} exhibitions` : places.join(', ').replace(/, ([^,]*)$/, ' and $1');
     const end = r.stock_end;
     const change = end.cost_paise - r.stock_start.cost_paise;
     const endLabel = r.is_current ? 'now' : day(r.last_day);
@@ -105,7 +105,7 @@
           ? `after GST, stock and costs${r.sales_paise && r.profit_paise > 0 ? ` · ${(r.profit_paise * 100 / r.sales_paise).toFixed(1)}% of sales` : ''}`
           : `before ${costsMissing.join(' and ')} costs, which are not added yet`}</span></div>
       <div class="kpi"><span class="kpi-label">Sales, with GST</span><span class="kpi-value">${inr(r.sales_paise)}</span>
-        <span class="kpi-sub">${count(r.pieces_sold, 'piece')} sold on ${count(r.bills, 'bill')}</span></div>
+        <span class="kpi-sub">${count(r.pieces_sold, 'piece')} sold on ${count(r.bills, 'bill')}${r.exchanges ? ` · ${count(r.exchanges, 'exchange')}` : ''}</span></div>
       <div class="kpi"><span class="kpi-label">Stock at cost, ${esc(endLabel)}</span><span class="kpi-value">${inr(end.cost_paise)}</span>
         <span class="kpi-sub">${count(end.pieces, 'piece')}${r.stock_start.pieces || change ? ` · ${change >= 0 ? 'up' : 'down'} ${inr(Math.abs(change))} since ${esc(day(r.first_day))}` : ''}</span></div>
       <div class="kpi"><span class="kpi-label">Unsold 90+ days</span><span class="kpi-value">${count(end.old_pieces, 'piece')}</span>

@@ -92,14 +92,19 @@ class Sale(db.Model):
     location_id = db.Column(db.Integer, db.ForeignKey("stock_locations.id"), nullable=True)
     exhibition_id = db.Column(db.Integer, db.ForeignKey("exhibitions.id"), nullable=True, index=True)
     view_token = db.Column(db.String(40), nullable=False, unique=True)
+    # An exchange is a bill of its own: the pieces brought back (at minus their
+    # price on the earlier bill) and the pieces taken instead.
+    exchange_of_id = db.Column(db.Integer, db.ForeignKey("stock_sales.id"), nullable=True, index=True)
     created_at = db.Column(db.DateTime(timezone=True), default=_now)
 
     items = db.relationship(
         "SaleItem", backref="sale", lazy="select", cascade="all, delete-orphan", order_by="SaleItem.id"
     )
     location = db.relationship("StockLocation")
+    exchange_of = db.relationship("Sale", remote_side=[id], foreign_keys=[exchange_of_id])
 
-    PAYMENTS = {"CARD": "Card", "UPI": "Google Pay", "CASH": "Cash"}
+    # EVEN: an exchange where the new pieces cost the same as the ones brought back.
+    PAYMENTS = {"CARD": "Card", "UPI": "Google Pay", "CASH": "Cash", "EVEN": "Even exchange"}
 
 
 class SaleItem(db.Model):
@@ -117,6 +122,14 @@ class SaleItem(db.Model):
     taxable_paise = db.Column(db.Integer, nullable=False)
     gst_paise = db.Column(db.Integer, nullable=False)
     cost_paise = db.Column(db.Integer, nullable=False, default=0)  # before GST, copied for reports
+    # On an exchange bill, a piece brought back: the earlier bill's line it
+    # undoes, with every amount negative. A line can be brought back once.
+    returned_item_id = db.Column(db.Integer, db.ForeignKey("stock_sale_items.id"), nullable=True, unique=True)
+
+    returned_item = db.relationship(
+        "SaleItem", remote_side=[id], foreign_keys=[returned_item_id],
+        backref=db.backref("returned_by", uselist=False),
+    )
 
 
 class Piece(db.Model):
@@ -162,7 +175,7 @@ class StockMove(db.Model):
     client_ref = db.Column(db.String(40), nullable=True, index=True)
     at = db.Column(db.DateTime(timezone=True), nullable=False, default=_now)
 
-    REASONS = {"RECEIVED", "MOVED", "EXHIBITION_OUT", "EXHIBITION_IN", "SOLD", "COUNTED", "MISSING", "FOUND"}
+    REASONS = {"RECEIVED", "MOVED", "EXHIBITION_OUT", "EXHIBITION_IN", "SOLD", "RETURNED", "COUNTED", "MISSING", "FOUND"}
 
 
 class StockCount(db.Model):

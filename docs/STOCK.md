@@ -10,7 +10,7 @@ The app has three views, switched at the top of every screen:
 | View | Who | What it does |
 |---|---|---|
 | **Stock in** (mehendi green) | Workers | 1. Photo of a supplier bill → Gemini reads the items. 2. Check each item: the tag name, cost, price and sizes. **MU 50%**, **MU 100%** and **MU 200%** set the selling price to the cost plus that markup, rounded up to ₹100. Every piece needs a size (Free size if it has none), because the size prints on the tag. Pick the supplier from the shop's list (the name read from the bill is picked already, and "Someone else" adds a new one). Stock in doesn't ask where the pieces go: they start on the shop's first rack, and a stock count moves them. 3. Print the tags (40 × 30 mm, or 50 × 25 mm) on a Bluetooth label printer, or send them to the shop laptop. Each piece gets a code like `D-1020-3`. Website photos are also here |
-| **Sale** (kumkum red) | Workers | Scan tags (Bluetooth scanner, camera or typing), change a price, take the customer's name, WhatsApp number and payment (name and number are optional), complete the sale. The WhatsApp message is the bill itself: a greeting by name, the bill number and date, each piece with its size and price, the total and how it was paid. It leaves out GST and the link to the GST bill page (staff can still open that page from the sale) |
+| **Sale** (kumkum red) | Workers | Pick where the sale happens: **Home**, or an exhibition that is on now (a new show is added in Master). Scan tags (Bluetooth scanner, camera or typing), change a price, take the customer's name, WhatsApp number and payment (name and number are optional), complete the sale. The number starts at +91; NRI customers' numbers take their country code (+1, +44, +971, +65, +61). The WhatsApp message is the bill itself: a greeting by name, the bill number and date, each piece with its size and price, the total and how it was paid. It leaves out GST and the link to the GST bill page (staff can still open that page from the sale). **Exchange**, next to Sale: scan a piece the customer brought back and its bill opens (or type the bill number, their number or name), tick what came back, scan what they take instead. The exchange gets its own bill number; the customer pays the difference by card, Google Pay or cash, or gets it back in cash or Google Pay, or it is an even exchange. No time limit. Pieces that come back go back into stock where the exchange happened |
 | **Master** (neel blue) | Owner only | Today's sales, stock at cost and margin; inventory search; exhibitions (stall fee, pieces out and back, what is left after the fee; closing a show marks unreturned pieces missing); count stock (pieces not found on a rack are marked missing, pieces found there move there; pieces that reached the rack after the count began are left alone); profit and GST on the laptop dashboard; shop settings (name, address, GSTIN, racks and rooms) |
 
 **Suppliers.** The 14 suppliers on the shop's FY 2026-27 purchase sheet
@@ -23,10 +23,11 @@ matches, else when the name matches once "M/S", anything in brackets and
 Creation Pvt. Ltd.)" is K.C. Designer Suits, not a new supplier. The shop's
 own GSTIN is never taken as a supplier's.
 
-The look is called Organza: white frosted glass over sheer layers in the view's
-colour, so anyone can tell from across the counter which view a phone is in.
-Phones set to dark mode get a night version. The type is Anek Latin; piece codes
-are set narrow and totals wide.
+The look is plain and quiet: white screens with thin grey lines, and colour
+only on the view's tab and its main button (green for Stock in, red for Sale
+and Exchange, blue for Master), so anyone can tell from across the counter which
+view a phone is in. Phones set to dark mode get a dark version. The type is
+Anek Latin; piece codes are set narrow and totals wide.
 
 Master asks for the **owner password** and locks again after 10 minutes
 without use, or as soon as the phone goes back to Stock in or Sale. Workers never
@@ -116,11 +117,11 @@ works on a phone.
 
 | Tab | What it shows |
 |---|---|
-| Overview | For the chosen month: profit, sales, stock at cost at the start and end of the month, pieces unsold for 90+ days, how the profit adds up, GST on sales split 5% / 18% less the credit from that month's supplier bills, the oldest unsold pieces, suppliers and where the sales came from |
+| Overview | For the chosen month: profit, sales (with how many were exchanges), stock at cost at the start and end of the month, pieces unsold for 90+ days, how the profit adds up, GST on sales split 5% / 18% less the credit from that month's supplier bills, the oldest unsold pieces, suppliers and where the sales came from |
 | Pieces | Every piece, searchable by code, name, supplier or size, filtered by status and place |
 | Suppliers | Per supplier: bills, pieces bought and sold, what was paid and the margin on what sold |
 | Exhibitions | Per show: pieces taken, sold, still out or missing, sales, stall fee and what is left after the fee |
-| Customers | Customers by WhatsApp number: the name given at their latest sale, bills, pieces, spend, first and last bill |
+| Customers | Customers by WhatsApp number (with the country code for numbers from abroad): the name given at their latest sale, bills, pieces, spend, first and last bill |
 
 - Staff and rent are not in the app, so each month's **Staff and tailoring**
   and **Rent, electricity, other** are typed in on the Overview. Until both
@@ -130,8 +131,10 @@ works on a phone.
 - **Sales for the accountant (CSV)** lists each piece sold that month with its
   bill number, HSN, GST rate, value before GST and GST. **Purchase bills (CSV)**
   lists that month's supplier bills with GSTIN, value and GST.
-- Stock on a past day is worked out from when each piece was received, sold or
-  marked missing.
+- Stock on a past day is worked out from when each piece was received, sold,
+  brought back or marked missing.
+- An exchange is not counted as a new bill: a piece brought back takes one off
+  the pieces sold and its price off the sales.
 - A bill added long after its stock arrived can carry the day it arrived
   (`received_on` on `POST /stock/api/bills`, between the bill date and today).
   The pieces then count as stock from that day, and the month list goes back
@@ -145,7 +148,16 @@ works on a phone.
   WhatsApp number (both may be empty), its bill number
   (`RB/26-27/0001`, numbered per financial year) and the GST on each piece:
   5% when the piece is ₹2,500 or less before GST, 18% above.
-- `stock_moves`: every change of place or status.
+- Exchanges (migration `a7b8c9d0e1f2`): an exchange is a new sale with
+  `exchange_of_id` pointing at the earlier bill. Each piece brought back is a
+  line with a negative amount and `returned_item_id` pointing at the line it
+  undoes (unique, so a piece is exchanged once per sale). The payment is
+  `EVEN` when nothing changes hands. `GET /stock/api/sales/find?q=` finds a bill
+  by a piece code, bill number, phone number or name, without costs.
+- Phone numbers are stored with their country code, digits only
+  (`919876543210`, `14155550123`). Ten digits on their own are Indian.
+- `stock_moves`: every change of place or status (`RETURNED` for a piece
+  brought back in an exchange).
 - `stock_ops`: each change from the phone, applied once. A resend after a lost
   reply returns the first result instead of making a second sale. Saving a
   supplier bill works the same way, so a second tap or a retry never makes the

@@ -26,6 +26,8 @@ td.num, th.num { text-align: right; white-space: nowrap; }
 .totals { display: grid; grid-template-columns: 1fr auto; gap: 4px 24px; justify-self: end; margin-left: auto; font-variant-numeric: tabular-nums; }
 .totals .grand { font-size: 20px; font-weight: 700; padding-top: 6px; border-top: 1px solid var(--line); }
 .thanks { text-align: center; }
+.note { font-size: 13px; color: var(--accent); }
+tr.back td { color: var(--muted); }
 @media print { body { background: #fff; } .bill { padding: 0; } .paper { border: 0; } }
 </style>
 </head>
@@ -40,23 +42,31 @@ td.num, th.num { text-align: right; white-space: nowrap; }
         {% if shop.gstin %}<div class="small">GSTIN {{ shop.gstin }}</div>{% endif %}
       </div>
       <div>
-        <div class="label">Tax invoice</div>
+        <div class="label">{% if sale.exchange_of_id %}Exchange{% else %}Tax invoice{% endif %}</div>
         <div style="font-size:18px;font-weight:700">{{ sale.bill_no }}</div>
         <div class="muted small">{{ day.strftime('%-d %B %Y') }}</div>
+        {% if sale.exchange_of_id %}<div class="small">For bill {{ sale.exchange_of.bill_no }}</div>{% endif %}
       </div>
     </header>
     <section class="meta">
-      <div><span class="label">Paid by</span><span>{{ payments.get(sale.payment, sale.payment) }}</span></div>
-      {% if sale.customer_name or sale.customer_phone %}<div><span class="label">Customer</span><span>{{ sale.customer_name }}{% if sale.customer_name and sale.customer_phone %}<br>{% endif %}{% if sale.customer_phone %}+{{ sale.customer_phone[:-10] }} {{ sale.customer_phone[-10:-5] }} {{ sale.customer_phone[-5:] }}{% endif %}</span></div>{% endif %}
-      <div><span class="label">Pieces</span><span>{{ sale.items|length }}</span></div>
+      {% if sale.payment == 'EVEN' %}<div><span class="label">Difference</span><span>Even exchange</span></div>
+      {% elif sale.total_paise < 0 %}<div><span class="label">Given back by</span><span>{{ payments.get(sale.payment, sale.payment) }}</span></div>
+      {% else %}<div><span class="label">Paid by</span><span>{{ payments.get(sale.payment, sale.payment) }}</span></div>{% endif %}
+      {% if sale.customer_name or sale.customer_phone %}<div><span class="label">Customer</span><span>{{ sale.customer_name }}{% if sale.customer_name and sale.customer_phone %}<br>{% endif %}{% if sale.customer_phone %}{{ phone(sale.customer_phone) }}{% endif %}</span></div>{% endif %}
+      {% set back = sale.items|selectattr('returned_item_id')|list %}
+      {% if back %}<div><span class="label">Brought back</span><span>{{ back|length }}</span></div>
+      <div><span class="label">Taken</span><span>{{ sale.items|length - back|length }}</span></div>
+      {% else %}<div><span class="label">Pieces</span><span>{{ sale.items|length }}</span></div>{% endif %}
     </section>
     <div class="table-wrap">
       <table>
         <thead><tr><th>Item</th><th>HSN</th><th class="num">Value</th><th class="num">GST</th><th class="num">Amount</th></tr></thead>
         <tbody>
         {% for item in sale.items %}
-          <tr>
-            <td>{{ item.description }}{% if item.size %}, size {{ item.size }}{% endif %}<div class="muted small">{{ item.code }}</div></td>
+          <tr{% if item.returned_item_id %} class="back"{% endif %}>
+            <td>{{ item.description }}{% if item.size %}, size {{ item.size }}{% endif %}<div class="muted small">{{ item.code }}</div>
+              {% if item.returned_item_id %}<div class="note">Brought back from bill {{ item.returned_item.sale.bill_no }}</div>{% endif %}
+              {% if item.returned_by %}<div class="note">Exchanged on {{ ist_day(item.returned_by.sale.sold_at).strftime('%-d %b %Y') }} (bill {{ item.returned_by.sale.bill_no }})</div>{% endif %}</td>
             <td>{{ item.hsn or '—' }}</td>
             <td class="num">{{ inr(item.taxable_paise, true) }}</td>
             <td class="num">{{ item.gst_rate }}%<div class="muted small">{{ inr(item.gst_paise, true) }}</div></td>
@@ -70,7 +80,13 @@ td.num, th.num { text-align: right; white-space: nowrap; }
       <span class="muted">Value before GST</span><span>{{ inr(sale.taxable_paise, true) }}</span>
       <span class="muted">CGST</span><span>{{ inr(sale.gst_paise // 2, true) }}</span>
       <span class="muted">SGST</span><span>{{ inr(sale.gst_paise - sale.gst_paise // 2, true) }}</span>
+      {% if sale.exchange_of_id and sale.total_paise < 0 %}
+      <span class="grand">Given back</span><span class="grand">{{ inr(-sale.total_paise, true) }}</span>
+      {% elif sale.exchange_of_id %}
+      <span class="grand">Difference paid</span><span class="grand">{{ inr(sale.total_paise, true) }}</span>
+      {% else %}
       <span class="grand">Total</span><span class="grand">{{ inr(sale.total_paise, true) }}</span>
+      {% endif %}
     </div>
     <p class="muted small">Prices include GST. CGST and SGST are each half of the GST shown.</p>
     <p class="thanks">Thank you for shopping with us.</p>

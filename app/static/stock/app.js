@@ -94,7 +94,10 @@
   };
 
   // ── state ───────────────────────────────────────────────────────────
-  const freshSell = () => ({ items: [], name: '', phone: '', payment: 'CARD', where: null, done: null });
+  const freshSell = () => ({ items: [], name: '', cc: '91', phone: '', payment: 'CARD', where: null, done: null });
+  // An exchange: the earlier bill, the pieces brought back (codes on that
+  // bill) and the pieces taken instead. Where it happens is S.sell.where.
+  const freshExch = () => ({ q: '', results: null, bill: null, returns: [], items: [], name: '', cc: '91', phone: '', pay: '', done: null });
   const S = {
     pieces: store.get('pieces', {}),        // code → piece (c, d, t, s, p, st, l, tag); no cost
     locations: store.get('locations', []),
@@ -106,6 +109,7 @@
     notes: store.get('notes', []),          // problems reported back by the server
     sales: store.get('sales', {}),          // op ref → saved sale (bill number, link)
     sell: store.get('sell', null) || freshSell(),
+    exch: { ...freshExch(), ...(store.get('exch', null) || {}), loading: false, error: '' },
     count: store.get('count', null),
     scan: store.get('scan', null),
     bill: store.get('bill', null),
@@ -242,6 +246,11 @@
   function applyLocal(op) {
     if (op.kind === 'sale') {
       op.items.forEach((i) => { const p = S.pieces[i.code]; if (p) p.st = 'SOLD'; });
+    } else if (op.kind === 'exchange') {
+      // Pieces brought back go to the show's stall, or the shop's first rack.
+      const shelf = op.location_id || (shelfPlaces()[0] || {}).id;
+      op.returns.forEach((c) => { const p = S.pieces[c]; if (p) { p.st = 'IN_STOCK'; if (shelf) p.l = shelf; } });
+      op.items.forEach((i) => { const p = S.pieces[i.code]; if (p) p.st = 'SOLD'; });
     } else if (op.kind === 'move') {
       op.codes.forEach((c) => { const p = S.pieces[c]; if (p && p.st !== 'SOLD') { p.l = op.to_location_id; p.st = 'IN_STOCK'; } });
     } else if (op.kind === 'count') {
@@ -286,8 +295,10 @@
         (results || []).forEach((r) => {
           if (r.retry) return; // the server was busy: stays in the outbox, sent again next time
           done.add(r.ref);
-          if (r.kind === 'sale') sale = true;
-          if (r.kind === 'sale') S.sales[r.ref] = r.ok ? r.sale : { failed: r.error };
+          if (r.kind === 'sale' || r.kind === 'exchange') {
+            sale = true;
+            S.sales[r.ref] = r.ok ? r.sale : { failed: r.error };
+          }
           if (!r.ok) {
             failed = true;
             S.notes.unshift({ id: r.ref, op: r.kind, kind: 'bad', title: noteTitle(r, false), detail: r.error });
@@ -312,8 +323,8 @@
   }
 
   function noteTitle(r, ok) {
-    const what = { sale: 'Sale', move: 'Moving pieces', count: 'Stock count', tags: 'Printed tags' }[r.kind] || 'A change';
-    if (r.kind === 'sale' && ok && r.sale) return `Sale ${r.sale.bill_no}: check these`;
+    const what = { sale: 'Sale', exchange: 'Exchange', move: 'Moving pieces', count: 'Stock count', tags: 'Printed tags' }[r.kind] || 'A change';
+    if ((r.kind === 'sale' || r.kind === 'exchange') && ok && r.sale) return `${what} ${r.sale.bill_no}: check these`;
     if (r.kind === 'count' && ok) return `Count of ${r.location}: check these`;
     return ok ? `${what}: check these` : `${what} was not saved`;
   }
@@ -424,7 +435,7 @@
   // ── routing ─────────────────────────────────────────────────────────
   const ROUTE_VIEW = {
     record: 'record', tags: 'record', photos: 'record',
-    sale: 'sale',
+    sale: 'sale', exchange: 'sale',
     master: 'master', inventory: 'master', exhibitions: 'master', scan: 'master', count: 'master', settings: 'master',
   };
   const LEGACY = { home: null, sell: 'sale', add: 'record', more: 'settings' };
@@ -487,7 +498,7 @@
 
   // Problems the server sent back, shown in the view they belong to.
   function notesFor(view) {
-    const mine = { sale: ['sale'], record: ['tags'], master: ['move', 'count', undefined] }[view] || [];
+    const mine = { sale: ['sale', 'exchange'], record: ['tags'], master: ['move', 'count', undefined] }[view] || [];
     const list = S.notes.filter((n) => mine.includes(n.op));
     if (!list.length) return '';
     return `<section class="stack tight" aria-label="Problems">${list.map((n) => alertBox(n.kind === 'bad' ? 'bad' : 'warn', n.title, n.detail,
@@ -497,13 +508,14 @@
   // Today's sales, counting ones still waiting to be sent.
   function todayTotals() {
     const home = S.home && S.home.today === todayIST() ? S.home : null;
-    const pending = S.outbox.filter((op) => op.kind === 'sale' && istDate(op.at) === todayIST());
-    const pendingPaise = pending.reduce((sum, op) => sum + op.items.reduce((s, i) => s + i.price_paise, 0), 0);
-    const pendingPieces = pending.reduce((sum, op) => sum + op.items.length, 0);
+    const pending = S.outbox.filter((op) => (op.kind === 'sale' || op.kind === 'exchange') && istDate(op.at) === todayIST());
+    const backPaise = (op) => (op.back_items || []).reduce((s, i) => s + i.price_paise, 0);
+    const pendingPaise = pending.reduce((sum, op) => sum + op.items.reduce((s, i) => s + i.price_paise, 0) - backPaise(op), 0);
+    const pendingPieces = pending.reduce((sum, op) => sum + op.items.length - (op.returns || []).length, 0);
     return {
       home,
       pending,
-      bills: (home ? home.bills_today || 0 : 0) + pending.length,
+      bills: (home ? home.bills_today || 0 : 0) + pending.filter((op) => op.kind === 'sale').length,
       paise: (home ? home.sold_today_paise : 0) + pendingPaise,
       pieces: (home ? home.sold_today_pieces : 0) + pendingPieces,
     };
@@ -898,58 +910,125 @@
       total += i.price;
       if (rate === 18) g18 += gst; else g5 += gst;
     });
-    const parts = [];
-    if (g18) parts.push('18%: ' + inr(g18));
-    if (g5) parts.push('5%: ' + inr(g5));
-    return { total, line: total ? `Includes GST of ${inr(g5 + g18)} (${parts.join(' · ')})` : 'Scan a tag to start' };
+    return { total, line: total ? `GST included: ${inr(g5 + g18)}` : 'Scan a tag to start' };
   }
 
-  const placeName = (where) => (where == null ? 'Shop counter' : ((S.exhibitions.find((e) => e.location_id === where) || {}).name || 'Exhibition'));
+  const placeName = (where) => (where == null ? 'Home' : ((S.exhibitions.find((e) => e.location_id === where) || {}).name || 'Exhibition'));
+  const PAY_LABEL = { CARD: 'Card', UPI: 'Google Pay', CASH: 'Cash', EVEN: 'Even exchange' };
+  const sizeText = (size) => (!size ? '' : /^free/i.test(size) ? 'Free size' : `Size ${size}`);
+
+  // Where a sale or exchange happens: at home (the shop) or at an open
+  // exhibition. Always on screen, so it is chosen, not remembered.
+  function placePicker() {
+    const shows = openShows();
+    const where = S.sell.where;
+    return `<div class="picks" role="group" aria-label="Selling at">
+      <button class="pick" data-act="where" data-id="" aria-pressed="${where == null}">Home</button>
+      ${shows.map((e) => `<button class="pick" data-act="where" data-id="${e.location_id}" aria-pressed="${where === e.location_id}">${esc(e.name)}</button>`).join('')}
+      ${shows.length ? '' : '<button class="pick off" data-act="noShow">At an exhibition</button>'}
+    </div>`;
+  }
+
+  // The Sale view's title is also its switch between a sale and an exchange.
+  function saleTop(current) {
+    const tab = (id, label) => `<button type="button" class="title-tab" data-act="go" data-to="${id}"${current === id ? ' aria-current="page"' : ''}>${label}</button>`;
+    return `<header class="top">
+      <nav class="title-tabs" aria-label="Sale or exchange"><h1 class="sr-only">${current === 'exchange' ? 'Exchange' : 'Sale'}</h1>${tab('sale', 'Sale')}${tab('exchange', 'Exchange')}</nav>
+      <div class="top-right">${statusChip()}</div></header>`;
+  }
+
+  // WhatsApp numbers: India by default. Customers abroad (NRI) get their
+  // country's code; the server stores the number with it (+14155550123).
+  const COUNTRIES = [['91', '+91', 'India'], ['1', '+1', 'US and Canada'], ['44', '+44', 'UK'], ['971', '+971', 'UAE'],
+    ['65', '+65', 'Singapore'], ['61', '+61', 'Australia']];
+  function phoneField(key, st) {
+    const cc = st.cc || '91';
+    const shown = (COUNTRIES.find((c) => c[0] === cc) || COUNTRIES[0])[1];
+    return `<div class="field"><span id="${key}-phone-l">Customer's WhatsApp number</span>
+      <span class="prefixed phone">
+        <span class="cc"><span aria-hidden="true">${shown}</span>
+          <select data-bind="${key}.cc" aria-label="Country">${COUNTRIES.map(([c, code, name]) => `<option value="${c}"${c === cc ? ' selected' : ''}>${name} ${code}</option>`).join('')}</select></span>
+        <input type="tel" inputmode="tel" autocomplete="off" aria-labelledby="${key}-phone-l"
+          placeholder="${cc === '91' ? '10-digit mobile number' : 'Number without the country code'}" value="${esc(st.phone || '')}" data-bind="${key}.phone"></span></div>`;
+  }
+
+  // The number as the server takes it, or what is wrong with it.
+  function phoneOut(st) {
+    const raw = String(st.phone || '').trim();
+    if (!raw) return { value: '' };
+    let d = digits(raw);
+    if (raw.startsWith('+')) return d.length >= 8 && d.length <= 15 ? { value: '+' + d } : { error: 'Check the WhatsApp number.' };
+    const cc = st.cc || '91';
+    if (cc === '91') {
+      if (d.length === 11 && d.startsWith('0')) d = d.slice(1); // 09876543210
+      if (d.length === 12 && d.startsWith('91')) d = d.slice(2);
+      return d.length === 10 ? { value: '+91' + d } : { error: 'The WhatsApp number should have 10 digits.' };
+    }
+    d = d.replace(/^0+/, ''); // a UK 07700 … number
+    if (d.startsWith(cc) && d.length > 10) d = d.slice(cc.length);
+    if (cc === '1') return d.length === 10 ? { value: '+1' + d } : { error: 'A US or Canada number has 10 digits.' };
+    return d.length >= 6 && d.length <= 12 ? { value: '+' + cc + d } : { error: 'Check the WhatsApp number.' };
+  }
+
+  // Digits with a country code (from a saved bill) → the country and the rest.
+  function splitPhone(value) {
+    const d = digits(value);
+    if (!d) return { cc: '91', phone: '' };
+    const cc = ['971', '91', '44', '65', '61', '1'].find((c) => d.startsWith(c)
+      && (c !== '91' || d.length === 12) && (c !== '1' || d.length === 11));
+    return cc ? { cc, phone: d.slice(cc.length) } : { cc: '91', phone: '+' + d };
+  }
+  function fmtPhone(value) {
+    const d = digits(value);
+    if (d.length === 12 && d.startsWith('91')) return `+91 ${d.slice(2, 7)} ${d.slice(7)}`;
+    if (d.length === 11 && d.startsWith('1')) return `+1 ${d.slice(1, 4)} ${d.slice(4, 7)} ${d.slice(7)}`;
+    return d ? '+' + d : '';
+  }
+
+  // One piece in a sale (or taken on an exchange), with its price to change.
+  function cartItem(i, n, key, removeAct) {
+    const p = S.pieces[i.code] || {};
+    const rate = gstRate(i.price);
+    return `<div class="cart-item">
+        <span class="what"><span><span class="code">${esc(i.code)}</span> ${esc(p.t || '')}</span>
+          <span class="row small muted">${p.s ? esc(sizeText(p.s)) : ''}<span class="gst" id="gst-${key}-${n}"${rate === 18 ? '' : ' hidden'}>18% GST</span>
+          ${i.price !== p.p && p.p ? `<span>tag ${inr(p.p)}</span>` : ''}</span></span>
+        <label class="price-field"><span class="sr-only">Price of ${esc(i.code)} in rupees</span><span aria-hidden="true">₹</span>
+          <input type="number" inputmode="numeric" min="1" value="${rupees(i.price)}" data-bind="${key}.items.${n}.price" data-type="rupees"></label>
+        <button class="remove" data-act="${removeAct}" data-code="${esc(i.code)}" aria-label="Remove ${esc(i.code)}">×</button>
+      </div>`;
+  }
 
   function todaySales() {
     const t = todayTotals();
-    const sold = [];
-    t.pending.forEach((op) => op.items.forEach((i) => {
-      const p = S.pieces[i.code] || {};
-      sold.push(`<div class="item"><span class="what"><span><span class="code">${esc(i.code)}</span> ${esc(p.t || '')}</span>
-        <span class="small muted">${op.customer_name ? `${esc(op.customer_name)} · ` : ''}${esc({ CARD: 'Card', UPI: 'Google Pay', CASH: 'Cash' }[op.payment])} · waiting to send</span></span>
-        <span class="price">${inr(i.price_paise)}</span></div>`);
-    }));
-    ((t.home && t.home.sold_today) || []).forEach((i) => sold.push(`<div class="item"><span class="what">
-      <span><span class="code">${esc(i.code)}</span> ${esc(i.title)}</span><span class="small muted">${i.customer_name ? `${esc(i.customer_name)} · ` : ''}${esc(i.payment_label)} · ${esc(i.bill_no)}</span></span>
-      <span class="price">${inr(i.price_paise)}</span></div>`));
+    const rows = [];
+    const row = (code, title, note, price) => `<div class="item"><span class="what"><span><span class="code">${esc(code)}</span> ${esc(title)}</span>
+        <span class="small muted">${note}</span></span><span class="price">${inr(price)}</span></div>`;
+    t.pending.forEach((op) => {
+      const who = op.customer_name ? `${esc(op.customer_name)} · ` : '';
+      (op.back_items || []).forEach((i) => rows.push(row(i.code, i.title, `${who}brought back · waiting to send`, -i.price_paise)));
+      op.items.forEach((i) => rows.push(row(i.code, (S.pieces[i.code] || {}).t || '',
+        `${who}${op.kind === 'exchange' ? 'exchange' : esc(PAY_LABEL[op.payment] || '')} · waiting to send`, i.price_paise)));
+    });
+    ((t.home && t.home.sold_today) || []).forEach((i) => rows.push(row(i.code, i.title,
+      `${i.customer_name ? `${esc(i.customer_name)} · ` : ''}${i.returned ? 'brought back' : i.exchange ? 'exchange' : esc(i.payment_label)} · ${esc(i.bill_no)}`,
+      i.price_paise)));
     return `<section class="stack tight" aria-labelledby="today-h">
       <h2 class="section-title" id="today-h">Today · ${count(t.bills, 'bill')} · ${inr(t.paise)}</h2>
-      ${sold.length ? `<div class="list">${sold.join('')}</div>` : '<p class="muted small">No sales yet today.</p>'}</section>`;
+      ${rows.length ? `<div class="list">${rows.join('')}</div>` : '<p class="muted small">No sales yet today.</p>'}</section>`;
   }
 
   SCREENS.sale = () => {
     const sale = S.sell;
     if (sale.done) return saleDone(sale.done);
-    const shows = openShows();
-    const place = shows.length ? `<div class="picks" role="group" aria-label="Selling at">
-      <button class="pick" data-act="where" data-id="" aria-pressed="${sale.where == null}">Shop counter</button>
-      ${shows.map((e) => `<button class="pick" data-act="where" data-id="${e.location_id}" aria-pressed="${sale.where === e.location_id}">${esc(e.name)}</button>`).join('')}
-    </div>` : '';
-    const items = sale.items.map((i, n) => {
-      const p = S.pieces[i.code] || {};
-      const rate = gstRate(i.price);
-      return `<div class="cart-item">
-        <span class="what"><span><span class="code">${esc(i.code)}</span> ${esc(p.t || '')}</span>
-          <span class="row small muted">${p.s ? `Size ${esc(p.s)}` : ''}<span class="gst ${rate === 18 ? 'high' : ''}" id="gst-item-${n}">${rate}% GST</span>
-          ${i.price !== p.p && p.p ? `<span>tag ${inr(p.p)}</span>` : ''}</span></span>
-        <label class="price-field"><span class="sr-only">Price of ${esc(i.code)} in rupees</span><span aria-hidden="true">₹</span>
-          <input type="number" inputmode="numeric" min="1" value="${rupees(i.price)}" data-bind="sell.items.${n}.price" data-type="rupees"></label>
-        <button class="remove" data-act="unsell" data-code="${esc(i.code)}" aria-label="Remove ${esc(i.code)}">×</button>
-      </div>`;
-    }).join('');
+    const items = sale.items.map((i, n) => cartItem(i, n, 'sell', 'unsell')).join('');
     const totals = saleTotals(sale.items);
     const pays = [['CARD', 'Card'], ['UPI', 'Google Pay'], ['CASH', 'Cash']];
     return `<section class="screen">
       ${switcher('sale')}
-      ${topBar('Sale', { sub: esc(placeName(sale.where)) })}
+      ${saleTop('sale')}
       ${notesFor('sale')}
-      ${place}
+      ${placePicker()}
       ${scanBox('Scan a tag, or type its code', true)}
       <section class="stack tight" aria-labelledby="cart-h">
         <h2 class="section-title" id="cart-h">${sale.items.length ? `${count(sale.items.length, 'piece')} in this sale` : 'This sale'}</h2>
@@ -959,8 +1038,7 @@
       <label class="field"><span>Customer's name</span>
         <input type="text" autocomplete="off" autocapitalize="words" spellcheck="false" enterkeyhint="next" maxlength="80"
           placeholder="Optional" value="${esc(sale.name || '')}" data-bind="sell.name"></label>
-      <label class="field"><span>Customer's WhatsApp number</span>
-        <span class="prefixed"><span aria-hidden="true">+91</span><input type="tel" inputmode="tel" autocomplete="off" placeholder="10-digit mobile number" value="${esc(sale.phone)}" data-bind="sell.phone"></span></label>
+      ${phoneField('sell', sale)}
       <div class="stack tight"><span class="field-label">Paid by</span><div class="segmented" role="group" aria-label="Paid by">
         ${pays.map(([id, label]) => `<button data-act="pay" data-id="${id}" aria-pressed="${sale.payment === id}">${label}</button>`).join('')}
       </div></div>
@@ -982,21 +1060,38 @@
     const shop = (S.shop && S.shop.name) || 'Rangoli Boutique';
     const first = String(sale.customer_name || '').split(' ')[0];
     const day = sale.at ? fmtDay(sale.at, { day: 'numeric', month: 'short', year: 'numeric' }) : '';
-    const pieces = (sale.items || []).map((i, n) => {
-      const size = !i.size ? '' : /^free/i.test(i.size) ? ' · Free size' : ` · ${i.size}`;
-      return `${n + 1}. ${i.title || i.code}${size} · ${inr(i.price_paise)}`;
-    });
+    const line = (i, n) => `${n + 1}. ${i.title || i.code}${i.size ? ` · ${sizeText(i.size).replace(/^Size /, '')}` : ''} · ${inr(Math.abs(i.price_paise))}`;
+    const hello = `${first ? `Hi ${first}, thank you` : 'Thank you'} for shopping at ${shop}!`;
+    if (sale.exchange_of) {
+      const back = (sale.items || []).filter((i) => i.returned);
+      const taken = (sale.items || []).filter((i) => !i.returned);
+      return [
+        hello, '',
+        `*Exchange ${sale.bill_no}*${day ? ` · ${day}` : ''}`, `For bill ${sale.exchange_of}`, '',
+        'Brought back', ...back.map(line), '',
+        'Taken instead', ...taken.map(line), '',
+        moneyLine(sale, true),
+      ].join('\n');
+    }
     return [
-      `${first ? `Hi ${first}, thank you` : 'Thank you'} for shopping at ${shop}!`,
-      '',
-      `*Bill ${sale.bill_no}*${day ? ` · ${day}` : ''}`,
-      '',
-      ...pieces,
-      '',
+      hello, '',
+      `*Bill ${sale.bill_no}*${day ? ` · ${day}` : ''}`, '',
+      ...(sale.items || []).map(line), '',
       `*Total ${inr(sale.total_paise)}*`,
       `Paid by ${sale.payment_label}`,
     ].join('\n');
   }
+
+  // How the difference on an exchange was settled.
+  function moneyLine(sale, toCustomer) {
+    const total = sale.total_paise;
+    const how = sale.payment === 'CASH' ? 'in cash' : `by ${sale.payment_label}`;
+    if (!total || sale.payment === 'EVEN') return toCustomer ? '*Even exchange*: nothing to pay.' : 'Even exchange';
+    if (total > 0) return toCustomer ? `*You paid ${inr(total)}* ${how}` : `Customer paid ${inr(total)} ${how}`;
+    return toCustomer ? `*We gave back ${inr(-total)}* ${how}` : `Given back ${inr(-total)} ${how}`;
+  }
+
+  const waLink = (sale) => `https://wa.me/${digits(sale.customer_phone)}?text=${encodeURIComponent(billMessage(sale))}`;
 
   function saleDone(done) {
     const saved = S.sales[done.ref];
@@ -1006,9 +1101,8 @@
     if (refused) {
       bill = alertBox('bad', 'The sale was not saved', saved.failed);
     } else if (saved && saved.customer_phone) {
-      const wa = `https://wa.me/${digits(saved.customer_phone)}?text=${encodeURIComponent(billMessage(saved))}`;
       bill = `<p>Bill <strong>${esc(saved.bill_no)}</strong>${saved.customer_name ? ` for ${esc(saved.customer_name)}` : ''}, paid by ${esc(saved.payment_label)}.</p>
-        <a class="btn btn-primary btn-block btn-big" href="${esc(wa)}" target="_blank" rel="noopener">Send the bill on WhatsApp</a>
+        <a class="btn btn-primary btn-block btn-big" href="${esc(waLink(saved))}" target="_blank" rel="noopener">Send the bill on WhatsApp</a>
         <p class="small muted">Opens WhatsApp with the bill ready to send. <a href="${esc(saved.bill_url)}" target="_blank" rel="noopener">See the bill</a></p>`;
     } else if (saved) {
       bill = `<p>Bill <strong>${esc(saved.bill_no)}</strong>${saved.customer_name ? ` for ${esc(saved.customer_name)}` : ''}, paid by ${esc(saved.payment_label)}. No WhatsApp number was given.</p>
@@ -1022,7 +1116,7 @@
     const codes = saved && !refused && Array.isArray(saved.items) ? saved.items.map((i) => i.code) : done.codes;
     return `<section class="screen">
       ${switcher('sale')}
-      ${topBar('Sale', { sub: esc(placeName(S.sell.where)) })}
+      ${saleTop('sale')}
       ${notesFor('sale')}
       <div class="card stack done-card">
         ${refused ? '' : `<div class="done-mark">${ICON.check}</div>`}
@@ -1031,7 +1125,7 @@
         ${refused || !codes.length ? '' : `<p class="small muted">${esc(codes.join(', '))} ${codes.length === 1 ? 'is' : 'are'} out of the stock list.</p>`}
       </div>
       <button class="btn btn-block btn-big${saved && saved.customer_phone && !saved.failed ? '' : ' btn-primary'}" data-act="nextCustomer">Next customer</button>
-      <p class="small muted center">Today at ${esc(placeName(S.sell.where))} and everywhere: ${count(t.bills, 'bill')} · ${inr(t.paise)}</p>
+      <p class="small muted center">Sold today, all places: ${count(t.bills, 'bill')} · ${inr(t.paise)}</p>
     </section>`;
   }
 
@@ -1050,6 +1144,201 @@
     beep(true);
     render();
     return `${code} added`;
+  }
+
+  // ── Exchange ──────────────────────────────────────────────────────────
+  // Scan a piece the customer brought back: its bill opens with that piece
+  // ticked. Then scan what they take instead; the difference is paid, given
+  // back (cash or Google Pay), or nothing when it is even. No time limit.
+  function exchTotals() {
+    const X = S.exch;
+    const back = X.bill ? X.bill.items.filter((i) => X.returns.includes(i.code)).reduce((s, i) => s + i.price_paise, 0) : 0;
+    const taken = X.items.reduce((s, i) => s + (i.price || 0), 0);
+    const diff = taken - back;
+    return {
+      back, taken, diff,
+      ready: X.returns.length > 0 && X.items.length > 0,
+      label: diff > 0 ? 'Customer pays' : diff < 0 ? 'Give back' : 'Even exchange',
+      line: `Brought back ${inr(back)} · taken ${inr(taken)}`,
+    };
+  }
+  const exchSign = (t) => `${Math.sign(t.diff)}${t.ready ? 'r' : ''}`; // what the payment choices depend on
+  const exchPay = (diff, chosen) => {
+    const allowed = diff > 0 ? ['CARD', 'UPI', 'CASH'] : diff < 0 ? ['CASH', 'UPI'] : ['EVEN'];
+    return allowed.includes(chosen) ? chosen : allowed[0];
+  };
+  const billLine = (b) => [
+    fmtDay(b.at, { day: 'numeric', month: 'short', year: 'numeric' }),
+    b.customer_name || fmtPhone(b.customer_phone) || 'No name',
+    count(b.items.length, 'piece'),
+    inr(b.total_paise),
+  ].join(' · ');
+
+  SCREENS.exchange = () => {
+    const X = S.exch;
+    if (X.done) return exchangeDone(X.done);
+    const head = `${switcher('sale')}${saleTop('exchange')}${notesFor('sale')}${placePicker()}`;
+    if (!X.bill) {
+      const many = X.results && X.results.length > 1;
+      return `<section class="screen">${head}
+        ${scanBox('Scan a piece, or type the bill', true)}
+        <p class="small muted">Scanning the tag of a piece the customer brought back opens its bill. You can also type the bill number, their WhatsApp number or their name.</p>
+        ${X.loading ? '<p class="muted">Looking for the bill…</p>' : ''}
+        ${X.error ? alertBox('bad', X.error, '') : ''}
+        ${many ? `<section class="stack tight" aria-labelledby="found-h">
+          <h2 class="section-title" id="found-h">${count(X.results.length, 'bill')} found</h2>
+          <div class="list">${X.results.map((b, n) => `<button type="button" class="list-row" data-act="pickBill" data-n="${n}">
+            <span class="what"><strong>Bill ${esc(b.bill_no)}</strong><span class="small muted">${esc(billLine(b))}</span></span>${ICON.chevron}</button>`).join('')}</div>
+        </section>` : ''}
+      </section>`;
+    }
+    const bill = X.bill;
+    const t = exchTotals();
+    const pay = exchPay(t.diff, X.pay);
+    S.ui.exchSign = exchSign(t);
+    const backRows = bill.items.map((i) => {
+      const info = `<span class="what"><span><span class="code">${esc(i.code)}</span> ${esc(i.title)}</span>`;
+      if (i.exchanged) {
+        return `<div class="ret-item gone">${info}<span class="small muted">Exchanged on ${esc(fmtDay(i.exchanged.at, { day: 'numeric', month: 'short' }))} · bill ${esc(i.exchanged.bill_no)}</span></span>
+          <span class="price">${inr(i.price_paise)}</span></div>`;
+      }
+      const on = X.returns.includes(i.code);
+      return `<button type="button" class="ret-item" data-act="toggleBack" data-code="${esc(i.code)}" aria-pressed="${on}">
+        <span class="box" aria-hidden="true">${on ? ICON.check : ''}</span>${info}<span class="small muted">${esc(sizeText(i.size))}</span></span>
+        <span class="price">${inr(i.price_paise)}</span></button>`;
+    }).join('');
+    const taken = X.items.map((i, n) => cartItem(i, n, 'exch', 'unexch')).join('');
+    const options = t.diff > 0 ? [['CARD', 'Card'], ['UPI', 'Google Pay'], ['CASH', 'Cash']] : [['CASH', 'Cash'], ['UPI', 'Google Pay']];
+    return `<section class="screen">${head}
+      <div class="card tight spread">
+        <span class="what"><strong>Bill ${esc(bill.bill_no)}</strong><span class="small muted">${esc(billLine(bill))}</span></span>
+        <button type="button" class="link-btn" data-act="changeBill">Change</button>
+      </div>
+      ${scanBox('Scan a tag', true)}
+      <section class="stack tight" aria-labelledby="back-h">
+        <h2 class="section-title" id="back-h">Brought back · tap or scan</h2>
+        <div class="ret-list">${backRows}</div>
+      </section>
+      <section class="stack tight" aria-labelledby="taken-h">
+        <h2 class="section-title" id="taken-h">Taken instead</h2>
+        ${taken ? `<div class="cart">${taken}</div>` : '<div class="empty-cart"><p>Scan each piece the customer takes instead.</p></div>'}
+      </section>
+      <label class="field"><span>Customer's name</span>
+        <input type="text" autocomplete="off" autocapitalize="words" spellcheck="false" enterkeyhint="next" maxlength="80"
+          placeholder="Optional" value="${esc(X.name || '')}" data-bind="exch.name"></label>
+      ${phoneField('exch', X)}
+      ${t.ready && t.diff !== 0 ? `<div class="stack tight"><span class="field-label">${t.diff > 0 ? 'Customer pays by' : 'Give back by'}</span>
+        <div class="segmented" role="group" aria-label="${t.diff > 0 ? 'Customer pays by' : 'Give back by'}">
+        ${options.map(([id, label]) => `<button data-act="exchPay" data-id="${id}" aria-pressed="${pay === id}">${label}</button>`).join('')}</div></div>` : ''}
+      <div class="sticky-foot">
+        <div class="total"><span class="muted" id="exch-label">${esc(t.label)}</span><strong id="exch-total">${inr(Math.abs(t.diff))}</strong></div>
+        <span class="small muted" id="exch-line">${esc(t.line)}</span>
+        <button class="btn btn-primary btn-block btn-big" data-act="completeExchange" ${t.ready ? '' : 'disabled'}>Complete exchange</button>
+      </div>
+    </section>`;
+  };
+
+  function exchangeDone(done) {
+    const saved = S.sales[done.ref];
+    const pending = S.outbox.some((op) => op.ref === done.ref);
+    const refused = !!(saved && saved.failed);
+    const total = saved && !refused ? saved.total_paise : done.diff;
+    let body;
+    if (refused) {
+      body = alertBox('bad', 'The exchange was not saved', saved.failed);
+    } else if (saved) {
+      body = `<p>Bill <strong>${esc(saved.bill_no)}</strong>, for bill ${esc(saved.exchange_of)}${saved.customer_name ? ` · ${esc(saved.customer_name)}` : ''}. ${esc(moneyLine(saved, false))}.</p>
+        ${saved.customer_phone ? `<a class="btn btn-primary btn-block btn-big" href="${esc(waLink(saved))}" target="_blank" rel="noopener">Send it on WhatsApp</a>` : ''}
+        <p class="small muted"><a href="${esc(saved.bill_url)}" target="_blank" rel="noopener">See the bill</a></p>`;
+    } else {
+      body = `<p class="muted">${pending && !S.online ? 'Saved on this phone. The bill number comes as soon as the phone is back online.' : 'Sending…'}</p>`;
+    }
+    const title = refused ? 'Exchange not saved'
+      : total > 0 ? `Collect ${inr(total)}` : total < 0 ? `Give back ${inr(-total)}` : 'Even exchange';
+    return `<section class="screen">
+      ${switcher('sale')}
+      ${saleTop('exchange')}
+      ${notesFor('sale')}
+      <div class="card stack done-card">
+        ${refused ? '' : `<div class="done-mark">${ICON.check}</div>`}
+        <h2 class="mid">${esc(title)}</h2>
+        ${body}
+        ${refused || !done.back.length ? '' : `<p class="small muted">${esc(done.back.join(', '))} ${done.back.length === 1 ? 'is' : 'are'} back in stock${S.sell.where == null ? '' : ` at ${esc(placeName(S.sell.where))}`}.</p>
+          <button class="btn btn-block" data-act="retag">Print new tags for ${done.back.length === 1 ? 'it' : 'them'}</button>`}
+      </div>
+      <button class="btn btn-block btn-big${saved && saved.customer_phone && !refused ? '' : ' btn-primary'}" data-act="nextExchange">Next customer</button>
+    </section>`;
+  }
+
+  async function findBills(q) {
+    const X = S.exch;
+    if (!q) return;
+    if (!S.online) { fail('Finding a bill needs the internet.'); return; }
+    Object.assign(X, { q, loading: true, error: '', results: null });
+    render();
+    try {
+      await flush(); // a sale made on this phone a moment ago must reach the server first
+      const { bills } = await api('/stock/api/sales/find?q=' + encodeURIComponent(q));
+      X.loading = false;
+      const code = normCode(q);
+      const first = bills[0];
+      if (first && first.items.some((i) => i.code === code && !i.exchanged)) { pickBill(first, code); return; }
+      if (bills.length === 1) { pickBill(first); return; }
+      X.results = bills;
+      if (!bills.length) { X.error = `No bill found for “${q}”.`; beep(false); }
+    } catch (e) {
+      X.loading = false;
+      X.error = e.message;
+    }
+    save('exch');
+    render();
+  }
+
+  function pickBill(bill, code) {
+    const phone = splitPhone(bill.customer_phone);
+    Object.assign(S.exch, {
+      bill, results: null, error: '', loading: false, returns: code ? [code] : [], items: [],
+      name: bill.customer_name || '', cc: phone.cc, phone: phone.phone, pay: '',
+    });
+    save('exch');
+    beep(true);
+    render();
+  }
+
+  function exchAdd(code) {
+    const X = S.exch;
+    const p = S.pieces[code];
+    if (!p) return fail(`${code} is not in the stock list on this phone.`);
+    if (p.st === 'SOLD') return fail(`${code} is already sold.`);
+    if (X.items.some((i) => i.code === code)) return fail(`${code} is already in this exchange.`);
+    X.items.push({ code, price: p.p });
+    save('exch');
+    beep(true);
+    render();
+    return `${code} taken instead`;
+  }
+
+  // A scan on the Exchange screen: before a bill is open it finds the bill;
+  // after, a piece on the bill is brought back and any other piece is taken.
+  function exchScan(raw) {
+    if (S.exch.done) S.exch = freshExch(); // a scan on the saved screen starts the next exchange
+    const X = S.exch;
+    if (!X.bill) { findBills(String(raw).trim()); return 'Looking for the bill…'; }
+    const code = normCode(raw);
+    const line = X.bill.items.find((i) => i.code === code);
+    if (line) {
+      if (line.exchanged) return fail(`${code} was already exchanged on bill ${line.exchanged.bill_no}.`);
+      if (!X.returns.includes(code)) X.returns.push(code);
+      save('exch');
+      beep(true);
+      render();
+      return `${code} brought back`;
+    }
+    if (!S.pieces[code] && S.online) {
+      pull(false).then(() => exchAdd(code)).catch(() => exchAdd(code));
+      return 'Looking up…';
+    }
+    return exchAdd(code);
   }
 
   // ── Master: the lock ──────────────────────────────────────────────────
@@ -1089,7 +1378,7 @@
       const record = a.kind === 'tags' || a.kind === 'photo';
       attention.push(listRow({
         act: target ? 'go' : null, to: target, href: a.kind === 'old' ? '/stock/dashboard#pieces' : null,
-        title: a.title, detail: a.kind === 'photo' ? `${a.detail} Added in Stock in.` : a.detail,
+        title: a.title, detail: a.kind === 'photo' ? `${a.detail} · add photos in Stock in` : a.detail,
         dot: a.kind === 'missing' ? 'bad' : (record ? 'off' : 'warn'),
       }));
     });
@@ -1395,6 +1684,7 @@
     const code = normCode(raw);
     if (!code) return '';
     const screen = route();
+    if (screen === 'exchange') return exchScan(raw); // may be a bill number or a name
     if (screen === 'photos') return photoLookup(code);
     if (screen === 'inventory') return invLookup(code);
     if (!S.pieces[code] && S.online) {
@@ -1605,23 +1895,20 @@
     lockMaster: () => { lockOwner(true); render(); },
 
     where: (d) => { S.sell.where = d.id ? parseInt(d.id, 10) : null; save('sell'); render(); },
+    noShow: () => toast('No exhibition is open. The owner opens one in Master, under Exhibitions.'),
     pay: (d) => { S.sell.payment = d.id; save('sell'); render(); },
     unsell: (d) => { S.sell.items = S.sell.items.filter((i) => i.code !== d.code); save('sell'); render(); },
     completeSale: () => {
       const sale = S.sell;
       if (!sale.items.length) return;
-      let phone = digits(sale.phone);
-      if (phone.length === 11 && phone.startsWith('0')) phone = phone.slice(1); // 09876543210 → 9876543210
-      if (phone && !(phone.length === 10 || (phone.length === 12 && phone.startsWith('91')))) {
-        toast('The WhatsApp number should have 10 digits.', true);
-        return;
-      }
+      const phone = phoneOut(sale);
+      if (phone.error) { toast(phone.error, true); return; }
       if (sale.items.some((i) => !(i.price > 0))) { toast('Every piece needs a price.', true); return; }
       const op = {
         ref: newRef(), kind: 'sale', at: nowIso(), location_id: sale.where,
         items: sale.items.map((i) => ({ code: i.code, price_paise: i.price })),
         customer_name: String(sale.name || '').replace(/\s+/g, ' ').trim().slice(0, 80),
-        customer_phone: phone, payment: sale.payment,
+        customer_phone: phone.value, payment: sale.payment,
       };
       const total = saleTotals(sale.items).total;
       S.sell = { ...freshSell(), where: sale.where, done: { ref: op.ref, total, codes: op.items.map((i) => i.code) } };
@@ -1630,6 +1917,49 @@
       render();
     },
     nextCustomer: () => { S.sell.done = null; save('sell'); render(); },
+
+    pickBill: (d) => { const b = S.exch.results && S.exch.results[parseInt(d.n, 10)]; if (b) pickBill(b); },
+    changeBill: () => { S.exch = freshExch(); save('exch'); render(); },
+    toggleBack: (d) => {
+      const X = S.exch;
+      X.returns = X.returns.includes(d.code) ? X.returns.filter((c) => c !== d.code) : [...X.returns, d.code];
+      save('exch'); render();
+    },
+    unexch: (d) => { S.exch.items = S.exch.items.filter((i) => i.code !== d.code); save('exch'); render(); },
+    exchPay: (d) => { S.exch.pay = d.id; save('exch'); render(); },
+    completeExchange: () => {
+      const X = S.exch;
+      const t = exchTotals();
+      if (!X.bill || !t.ready) return;
+      const phone = phoneOut(X);
+      if (phone.error) { toast(phone.error, true); return; }
+      if (X.items.some((i) => !(i.price > 0))) { toast('Every piece needs a price.', true); return; }
+      const back = X.bill.items.filter((i) => X.returns.includes(i.code));
+      const op = {
+        ref: newRef(), kind: 'exchange', at: nowIso(), location_id: S.sell.where,
+        exchange_of: X.bill.bill_no,
+        returns: back.map((i) => i.code),
+        back_items: back.map((i) => ({ code: i.code, title: i.title, price_paise: i.price_paise })), // for today's list
+        items: X.items.map((i) => ({ code: i.code, price_paise: i.price })),
+        customer_name: String(X.name || '').replace(/\s+/g, ' ').trim().slice(0, 80),
+        customer_phone: phone.value, payment: exchPay(t.diff, X.pay),
+      };
+      S.exch = { ...freshExch(), done: { ref: op.ref, diff: t.diff, back: op.returns } };
+      save('exch');
+      queue(op);
+      render();
+    },
+    nextExchange: () => { S.exch = freshExch(); save('exch'); render(); },
+    retag: () => {
+      const codes = ((S.exch.done && S.exch.done.back) || []).filter((c) => S.pieces[c]);
+      if (!codes.length) return;
+      if (!S.tags || S.tags.stage === 'done') S.tags = { codes: [], stage: 'list' };
+      codes.forEach((c) => { if (!S.tags.codes.includes(c)) S.tags.codes.push(c); });
+      S.tags.preview = codes[0];
+      S.tags.stage = 'list';
+      save('tags');
+      go('tags');
+    },
 
     manualBill: () => {
       const place = shelfPlaces()[0];
@@ -1893,6 +2223,13 @@
     save(parts[0]);
   }
 
+  function gstChips(key, items) {
+    items.forEach((i, n) => {
+      const chip = document.getElementById(`gst-${key}-${n}`);
+      if (chip) chip.hidden = gstRate(i.price) !== 18;
+    });
+  }
+
   function live() {
     const screen = route();
     if (screen === 'sale' && !S.sell.done) {
@@ -1903,10 +2240,15 @@
       if (line) line.textContent = t.line;
       const button = document.getElementById('complete-sale');
       if (button) button.textContent = `Complete sale · ${inr(t.total)}`;
-      S.sell.items.forEach((i, n) => {
-        const chip = document.getElementById(`gst-item-${n}`);
-        if (chip) { const r = gstRate(i.price); chip.textContent = `${r}% GST`; chip.className = `gst ${r === 18 ? 'high' : ''}`; }
-      });
+      gstChips('sell', S.sell.items);
+    }
+    if (screen === 'exchange' && S.exch.bill && !S.exch.done) {
+      const t = exchTotals();
+      const set = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
+      set('exch-label', t.label);
+      set('exch-total', inr(Math.abs(t.diff)));
+      set('exch-line', t.line);
+      gstChips('exch', S.exch.items);
     }
     if (screen === 'record' && S.bill) {
       S.bill.lines.forEach((line, n) => {
@@ -1969,6 +2311,8 @@
       setPath(el.dataset.bind, el.value, el.dataset.type);
       render();
     }
+    // A changed price can flip who pays on an exchange: redraw the choices then.
+    if (el.dataset && el.dataset.bind && el.dataset.bind.startsWith('exch.items.') && exchSign(exchTotals()) !== S.ui.exchSign) render();
     if (el.dataset && el.dataset.file && el.files && el.files[0]) {
       const file = el.files[0];
       el.value = '';
@@ -1988,7 +2332,7 @@
 
   // ── rendering ─────────────────────────────────────────────────────────
   const $app = document.getElementById('app');
-  const THEME = { light: '#f5f6f8', dark: '#16171c' };
+  const THEME = { light: '#ffffff', dark: '#131215' };
   let lastRoute = null;
 
   function render() {

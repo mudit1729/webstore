@@ -34,6 +34,7 @@ from app.models.stock import (
     SupplierBill,
 )
 from app.models.variant import VariantOption
+from app.services.labels import format_inr
 
 IST = timezone(timedelta(hours=5, minutes=30))  # India has no daylight saving
 STOCK_ADMIN_ID = 0  # audit_log.admin_id for changes made from the phone app
@@ -51,7 +52,9 @@ DEFAULT_LOCATIONS = [
     ("Storeroom", "STORE"),
 ]
 SIZE_ORDER = ["XS", "S", "M", "L", "XL", "XXL", "3XL", "4XL", "5XL", "FREE SIZE"]
-PAYMENTS = Sale.PAYMENTS
+PAYMENTS = Sale.PAYMENTS  # labels, "Even exchange" included
+SALE_PAYMENTS = ("CARD", "UPI", "CASH")
+REFUND_PAYMENTS = ("CASH", "UPI")  # how the shop gives back a difference
 MAX_PRICE_PAISE = 10_00_000 * 100  # ₹10 lakh; anything above is a typing slip
 MAX_PIECES_PER_LINE = 200
 UNSOLD_DAYS = 90
@@ -156,7 +159,15 @@ def clean_name(value) -> str:
 
 
 def clean_phone(value: str) -> str:
-    digits = re.sub(r"\D", "", str(value) if value else "")
+    """A WhatsApp number as digits with its country code. Ten digits on their
+    own are an Indian mobile. A number written with + keeps its own country
+    code, for customers abroad (+1 for the US and Canada, +44, +971 ...)."""
+    raw = str(value).strip() if value else ""
+    digits = re.sub(r"\D", "", raw)
+    if raw.startswith("+") and digits:
+        if digits.startswith("0") or not 8 <= len(digits) <= 15 or (digits.startswith("91") and len(digits) != 12):
+            raise StockError("Check the WhatsApp number and its country code.")
+        return digits
     if len(digits) == 10:
         digits = "91" + digits
     elif len(digits) == 11 and digits.startswith("0"):
@@ -661,31 +672,39 @@ def next_bill_no(day: date) -> str:
     return f"{prefix}{number:04d}"
 
 
-def _apply_sale(op: dict, ref: str, at: datetime) -> dict:
-    payment = str(op.get("payment") or "").upper()
-    if payment not in PAYMENTS:
-        raise StockError("Choose how the customer paid.")
-    phone = clean_phone(op.get("customer_phone", ""))
-    name = clean_name(op.get("customer_name"))
-    items = op.get("items") or []
-    pieces = _pieces_by_code([item.get("code") for item in items], lock=True)
-    prices = {str(item.get("code") or "").strip().upper(): item.get("price_paise") for item in items}
-    problems, chosen = [], []
-    for code, piece in pieces.items():
+def _codes(values) -> list[str]:
+    out = []
+    for value in values or []:
+        code = str(value or "").strip().upper()
+        if code and code not in out:
+            out.append(code)
+    return out
+
+
+def _sellable(pieces: dict[str, Piece | None], codes, problems: list[str]) -> list[Piece]:
+    chosen = []
+    for code in codes:
+        piece = pieces.get(code)
         if piece is None:
             problems.append(f"{code} is not in the stock list.")
         elif piece.status == "SOLD":
             problems.append(_sold_note(piece))
         else:
             chosen.append(piece)
-    if not chosen:
-        raise StockError(" ".join(problems) or "The sale has no pieces.")
+    return chosen
 
+
+def _place(op: dict) -> tuple[StockLocation | None, Exhibition | None]:
+    """Where a sale or exchange happened: the shop (None) or an exhibition."""
     location = _location(op["location_id"], allow_closed_exhibition=True) if op.get("location_id") else None
     exhibition = None
     if location and location.kind == "EXHIBITION":
         exhibition = Exhibition.query.filter_by(location_id=location.id).first()
+    return location, exhibition
 
+
+def _new_bill(op: dict, ref: str, at: datetime, payment: str, phone: str, name: str, **extra) -> Sale:
+    location, exhibition = _place(op)
     sale = Sale(
         bill_no=next_bill_no(ist_day(at)),
         client_ref=ref,
@@ -699,50 +718,178 @@ def _apply_sale(op: dict, ref: str, at: datetime) -> dict:
         location_id=location.id if location else None,
         exhibition_id=exhibition.id if exhibition else None,
         view_token=secrets.token_urlsafe(18),
+        **extra,
     )
     db.session.add(sale)
     db.session.flush()
-    touched = set()
+    return sale
+
+
+def _add_line(sale: Sale, item: SaleItem) -> None:
+    db.session.add(item)
+    sale.total_paise += item.price_paise
+    sale.taxable_paise += item.taxable_paise
+    sale.gst_paise += item.gst_paise
+
+
+def _sell(sale: Sale, piece: Piece, price, ref: str, at: datetime, problems: list[str]) -> None:
+    if price is None:
+        price = piece.price_paise
+    else:
+        try:
+            price = int(price)
+        except (TypeError, ValueError, OverflowError):
+            raise StockError(f"{piece.code}: the price must be a number.")
+    if not 100 <= price <= MAX_PRICE_PAISE:
+        raise StockError(f"{piece.code}: the price must be between ₹1 and ₹10,00,000.")
+    rate = gst_rate_for(price)
+    taxable, gst = split_gst(price, rate)
+    _add_line(sale, SaleItem(
+        sale_id=sale.id,
+        piece_id=piece.id,
+        code=piece.code,
+        description=piece.product.title,
+        hsn=piece.hsn,
+        size=piece.size,
+        price_paise=price,
+        gst_rate=rate,
+        taxable_paise=taxable,
+        gst_paise=gst,
+        cost_paise=piece.cost_paise,
+    ))
+    if piece.status == "MISSING":
+        problems.append(f"{piece.code} was marked missing; it is sold now.")
+    _move(piece, None, "SOLD", ref, at)
+    piece.status = "SOLD"
+    piece.sold_at = at
+    piece.sale_id = sale.id
+
+
+def _prices(items) -> dict:
+    return {str(item.get("code") or "").strip().upper(): item.get("price_paise") for item in items}
+
+
+def _apply_sale(op: dict, ref: str, at: datetime) -> dict:
+    payment = str(op.get("payment") or "").upper()
+    if payment not in SALE_PAYMENTS:
+        raise StockError("Choose how the customer paid.")
+    phone = clean_phone(op.get("customer_phone", ""))
+    name = clean_name(op.get("customer_name"))
+    items = op.get("items") or []  # not a list of objects: "could not be read"
+    codes = _codes(item.get("code") for item in items)
+    pieces = _pieces_by_code(codes, lock=True)
+    problems = []
+    chosen = _sellable(pieces, codes, problems)
+    if not chosen:
+        raise StockError(" ".join(problems) or "The sale has no pieces.")
+
+    sale = _new_bill(op, ref, at, payment, phone, name)
+    prices = _prices(items)
     for piece in chosen:
-        price = prices.get(piece.code)
-        if price is None:
-            price = piece.price_paise
-        else:
-            try:
-                price = int(price)
-            except (TypeError, ValueError, OverflowError):
-                raise StockError(f"{piece.code}: the price must be a number.")
-        if not 100 <= price <= MAX_PRICE_PAISE:
-            raise StockError(f"{piece.code}: the price must be between ₹1 and ₹10,00,000.")
-        rate = gst_rate_for(price)
-        taxable, gst = split_gst(price, rate)
-        db.session.add(
-            SaleItem(
-                sale_id=sale.id,
-                piece_id=piece.id,
-                code=piece.code,
-                description=piece.product.title,
-                hsn=piece.hsn,
-                size=piece.size,
-                price_paise=price,
-                gst_rate=rate,
-                taxable_paise=taxable,
-                gst_paise=gst,
-                cost_paise=piece.cost_paise,
-            )
-        )
-        sale.total_paise += price
-        sale.taxable_paise += taxable
-        sale.gst_paise += gst
-        if piece.status == "MISSING":
-            problems.append(f"{piece.code} was marked missing; it is sold now.")
-        _move(piece, None, "SOLD", ref, at)
-        piece.status = "SOLD"
-        piece.sold_at = at
-        piece.sale_id = sale.id
-        touched.add(piece.product)
+        _sell(sale, piece, prices.get(piece.code), ref, at, problems)
     db.session.flush()
-    for product in touched:
+    for product in {piece.product for piece in chosen}:
+        refresh_product(product)
+    return {"sale": sale_dict(sale), "problems": problems}
+
+
+def _bill(bill_no) -> Sale | None:
+    bill_no = str(bill_no or "").strip().upper()
+    return Sale.query.filter_by(bill_no=bill_no).first() if bill_no else None
+
+
+def _exchanged_note(item: SaleItem) -> str:
+    back = item.returned_by.sale
+    return f"{item.code} was already exchanged on {ist_day(back.sold_at).strftime('%-d %b')} (bill {back.bill_no})."
+
+
+def _apply_exchange(op: dict, ref: str, at: datetime) -> dict:
+    """Pieces of an earlier bill come back; the customer takes others instead.
+
+    The exchange is a bill of its own: a line for each piece brought back, at
+    minus what was paid for it, then the new pieces. Its total is the
+    difference: paid by the customer when above zero, given back by the shop
+    (cash or Google Pay) when below, "Even exchange" at zero. There is no time
+    limit on bringing a piece back.
+    """
+    original = _bill(op.get("exchange_of"))
+    if original is None:
+        raise StockError("That bill was not found.")
+    back_codes = _codes(op.get("returns"))
+    if not back_codes:
+        raise StockError("Choose the pieces the customer brought back.")
+    items = op.get("items") or []  # not a list of objects: "could not be read"
+    new_codes = _codes(item.get("code") for item in items)
+    if not new_codes:
+        raise StockError("Scan the pieces the customer is taking instead.")
+    both = [code for code in new_codes if code in back_codes]
+    if both:
+        raise StockError(f"{both[0]} can't be brought back and taken in the same exchange.")
+
+    lines = {item.code: item for item in original.items if item.price_paise > 0}
+    pieces = _pieces_by_code(back_codes + new_codes, lock=True)
+    returning = []
+    for code in back_codes:
+        line = lines.get(code)
+        if line is None:
+            raise StockError(f"{code} is not on bill {original.bill_no}.")
+        if line.returned_by is not None:
+            raise StockError(_exchanged_note(line))
+        piece = pieces.get(code)
+        if piece is None or piece.status != "SOLD" or piece.sale_id != original.id:
+            raise StockError(f"{code} is not sold on bill {original.bill_no} any more.")
+        returning.append((line, piece))
+
+    problems = []
+    chosen = _sellable(pieces, new_codes, problems)
+    payment = str(op.get("payment") or "").upper()
+    if payment not in PAYMENTS:
+        raise StockError("Choose how the difference was paid.")
+    phone = clean_phone(op["customer_phone"]) if op.get("customer_phone") else original.customer_phone
+    name = clean_name(op.get("customer_name")) or original.customer_name
+    sale = _new_bill(op, ref, at, payment, phone, name, exchange_of_id=original.id)
+
+    # The pieces brought back go back on the rack: the exhibition's stall if
+    # the exchange is made there, else the shop's first rack.
+    location, _ = _place(op)
+    shelf = location if location and location.kind == "EXHIBITION" else default_location()
+    for line, piece in returning:
+        _add_line(sale, SaleItem(
+            sale_id=sale.id,
+            piece_id=piece.id,
+            code=line.code,
+            description=line.description,
+            hsn=line.hsn,
+            size=line.size,
+            price_paise=-line.price_paise,
+            gst_rate=line.gst_rate,
+            taxable_paise=-line.taxable_paise,
+            gst_paise=-line.gst_paise,
+            cost_paise=-line.cost_paise,
+            returned_item_id=line.id,
+        ))
+        _move(piece, shelf.id, "RETURNED", ref, at)
+        piece.status = "IN_STOCK"
+        piece.location_id = shelf.id
+        piece.sold_at = None
+        piece.sale_id = None
+    db.session.flush()
+
+    prices = _prices(items)
+    for piece in chosen:
+        _sell(sale, piece, prices.get(piece.code), ref, at, problems)
+
+    # The phone chose how the difference was paid; if a new piece could not
+    # be sold the difference may have changed, so say so rather than guess.
+    if sale.total_paise == 0:
+        sale.payment = "EVEN"
+    elif (sale.total_paise > 0 and payment not in SALE_PAYMENTS) or (sale.total_paise < 0 and payment not in REFUND_PAYMENTS):
+        owed = f"the customer pays {format_inr(sale.total_paise)}" if sale.total_paise > 0 else f"the shop gives back {format_inr(-sale.total_paise)}"
+        problems.append(f"Check the money: {owed}.")
+        if payment == "EVEN":
+            sale.payment = "CASH"
+    db.session.flush()
+    for product in {piece.product for _, piece in returning} | {piece.product for piece in chosen}:
         refresh_product(product)
     return {"sale": sale_dict(sale), "problems": problems}
 
@@ -855,7 +1002,9 @@ def _apply_tags(op: dict, ref: str, at: datetime) -> dict:
     return {"printed": printed, "problems": problems}
 
 
-OP_HANDLERS = {"sale": _apply_sale, "move": _apply_move, "count": _apply_count, "tags": _apply_tags}
+OP_HANDLERS = {
+    "sale": _apply_sale, "exchange": _apply_exchange, "move": _apply_move, "count": _apply_count, "tags": _apply_tags,
+}
 OWNER_OPS = {"move", "count"}  # need the owner's Master unlock; sales and tags don't
 REF_PATTERN = re.compile(r"^[A-Za-z0-9_-]{8,40}$")
 
@@ -928,11 +1077,81 @@ def sale_dict(sale: Sale) -> dict:
         "total_paise": sale.total_paise,
         "gst_paise": sale.gst_paise,
         "bill_url": f"{base}/bill/{sale.view_token}",
+        "exchange_of": sale.exchange_of.bill_no if sale.exchange_of_id else None,
         "items": [
-            {"code": i.code, "title": i.description, "size": i.size, "price_paise": i.price_paise, "gst_rate": i.gst_rate}
+            {
+                "code": i.code, "title": i.description, "size": i.size, "price_paise": i.price_paise,
+                "gst_rate": i.gst_rate, "returned": i.returned_item_id is not None,
+            }
             for i in sale.items
         ],
     }
+
+
+def bill_for_exchange(sale: Sale) -> dict:
+    """A bill as the Exchange screen shows it: the pieces the customer took,
+    each marked if it was already brought back. No cost."""
+    pieces = []
+    for item in sale.items:
+        if item.price_paise <= 0:
+            continue  # a piece this exchange took back
+        back = item.returned_by.sale if item.returned_by is not None else None
+        pieces.append({
+            "code": item.code, "title": item.description, "size": item.size, "price_paise": item.price_paise,
+            "exchanged": {"bill_no": back.bill_no, "at": iso(back.sold_at)} if back else None,
+        })
+    return {
+        "bill_no": sale.bill_no,
+        "at": iso(sale.sold_at),
+        "customer_name": sale.customer_name,
+        "customer_phone": sale.customer_phone,
+        "total_paise": sale.total_paise,
+        "payment_label": PAYMENTS.get(sale.payment, sale.payment),
+        "exchange_of": sale.exchange_of.bill_no if sale.exchange_of_id else None,
+        "place": sale.location.name if sale.location_id and sale.location else None,
+        "items": pieces,
+    }
+
+
+def find_bills(q: str, limit: int = 10) -> list[dict]:
+    """Bills for the Exchange screen: by a piece's tag code (the bill that sold
+    it comes first), bill number (whole, or just its last digits), WhatsApp
+    number or the customer's name. Newest first."""
+    q = " ".join(str(q or "").split())[:80]
+    if not q:
+        return []
+    upper = q.upper()
+    found: list[Sale] = []
+    piece = Piece.query.filter_by(code=upper).first()
+    if piece is not None and piece.sale_id:
+        sale = db.session.get(Sale, piece.sale_id)
+        if sale:
+            found.append(sale)
+    conditions = [
+        Sale.bill_no == upper,
+        # bills that sold the piece (not exchanges where it came back)
+        Sale.id.in_(db.session.query(SaleItem.sale_id).filter(SaleItem.code == upper, SaleItem.price_paise > 0)),
+    ]
+    digits = re.sub(r"\D", "", q)
+    if "/" in q:
+        conditions.append(Sale.bill_no.endswith(upper, autoescape=True))
+    elif digits and digits == q.replace(" ", "") and len(digits) <= 5:
+        conditions.append(Sale.bill_no.endswith(f"/{int(digits):04d}"))
+    if len(digits) >= 7:
+        conditions.append(Sale.customer_phone.endswith(digits[-10:], autoescape=True))
+    if re.search(r"[A-Za-z]", q) and len(q) >= 2 and piece is None:
+        conditions.append(Sale.customer_name.icontains(q, autoescape=True))
+    rows = (
+        Sale.query.options(db.selectinload(Sale.items))
+        .filter(db.or_(*conditions))
+        .order_by(Sale.sold_at.desc(), Sale.id.desc())
+        .limit(limit)
+        .all()
+    )
+    for sale in rows:
+        if sale not in found:
+            found.append(sale)
+    return [bill_for_exchange(sale) for sale in found[:limit]]
 
 
 def shop_details() -> dict:
@@ -1003,7 +1222,11 @@ def exhibition_summary(ex: Exhibition) -> dict:
         .scalar()
     )
     sold_count, sales, cost = (
-        db.session.query(func.count(SaleItem.id), func.coalesce(func.sum(SaleItem.price_paise), 0), func.coalesce(func.sum(SaleItem.cost_paise), 0))
+        db.session.query(
+            func.coalesce(func.sum(db.case((SaleItem.returned_item_id.isnot(None), -1), else_=1)), 0),
+            func.coalesce(func.sum(SaleItem.price_paise), 0),
+            func.coalesce(func.sum(SaleItem.cost_paise), 0),
+        )
         .join(Sale, Sale.id == SaleItem.sale_id)
         .filter(Sale.exhibition_id == ex.id)
         .one()
@@ -1020,7 +1243,7 @@ def exhibition_summary(ex: Exhibition) -> dict:
     return {
         **exhibition_dict(ex),
         "taken": taken or 0,
-        "sold": sold_count,
+        "sold": int(sold_count),
         "still_out": len(out_pieces),
         "still_out_codes": [p.code for p in out_pieces],
         "missing_codes": [p.code for p in missing],
@@ -1154,6 +1377,8 @@ def home_stats(owner: bool = True) -> dict:
             "payment_label": PAYMENTS.get(sale.payment, sale.payment),
             "bill_no": sale.bill_no,
             "customer_name": sale.customer_name,
+            "returned": item.returned_item_id is not None,
+            "exchange": sale.exchange_of_id is not None,
         }
         for sale in sales
         for item in sale.items
@@ -1217,8 +1442,9 @@ def home_stats(owner: bool = True) -> dict:
     stats = {
         "today": today.isoformat(),
         "sold_today_paise": sum(s.total_paise for s in sales),
-        "sold_today_pieces": len(sold_items),
-        "bills_today": len(sales),
+        "sold_today_pieces": sum(-1 if i["returned"] else 1 for i in sold_items),
+        "bills_today": sum(1 for s in sales if s.exchange_of_id is None),
+        "exchanges_today": sum(1 for s in sales if s.exchange_of_id is not None),
         "sold_today": sold_items[:30],
         "in_stock": in_stock,
         "attention": attention if owner else [a for a in attention if a["kind"] in WORKER_ATTENTION],
