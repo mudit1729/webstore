@@ -614,7 +614,7 @@
   }
 
   function sizeLabel(f) {
-    if (!f.sized) return '<span class="muted">No sizes: tags show no size</span>';
+    if (!f.sized) return `<span class="muted">Pick the size of each piece: it prints on the tag</span>`;
     return f.sized === f.quantity ? `${f.sized} of ${f.quantity} pieces` : `<span class="error">${f.sized} of ${f.quantity} pieces</span>`;
   }
 
@@ -1614,7 +1614,8 @@
         if (!String(line.title || '').trim()) { toast(`Item ${n + 1}: add the name for the tag.`, true); return; }
         if (!f.price) { toast(`Item ${n + 1}: add the selling price.`, true); return; }
         if (!f.cost) { toast(`Item ${n + 1}: add the cost.`, true); return; }
-        if (f.sized && f.sized !== f.quantity) { toast(`Item ${n + 1}: the sizes add up to ${f.sized}, not ${f.quantity}.`, true); return; }
+        if (!f.sized) { toast(`Item ${n + 1}: pick the size of each piece (Free size if it has none).`, true); return; }
+        if (f.sized !== f.quantity) { toast(`Item ${n + 1}: the sizes add up to ${f.sized}, not ${f.quantity}.`, true); return; }
       }
       if (!S.online) { toast('Saving stock needs a connection.', true); return; }
       // New stock always starts on the shop's first rack.

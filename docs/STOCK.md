@@ -9,7 +9,7 @@ The app has three views, switched at the top of every screen:
 
 | View | Who | What it does |
 |---|---|---|
-| **Stock in** (mehendi green) | Workers | 1. Photo of a supplier bill → Gemini reads the items. 2. Check each item: the tag name, cost, price and sizes. **MU 50%**, **MU 100%** and **MU 200%** set the selling price to the cost plus that markup, rounded up to ₹100. Pick the supplier from the shop's list (the name read from the bill is picked already, and "Someone else" adds a new one). Stock in doesn't ask where the pieces go: they start on the shop's first rack, and a stock count moves them. 3. Print the tags (40 × 30 mm, or 50 × 25 mm) on a Bluetooth label printer, or send them to the shop laptop. Each piece gets a code like `D-1020-3`. Website photos are also here |
+| **Stock in** (mehendi green) | Workers | 1. Photo of a supplier bill → Gemini reads the items. 2. Check each item: the tag name, cost, price and sizes. **MU 50%**, **MU 100%** and **MU 200%** set the selling price to the cost plus that markup, rounded up to ₹100. Every piece needs a size (Free size if it has none), because the size prints on the tag. Pick the supplier from the shop's list (the name read from the bill is picked already, and "Someone else" adds a new one). Stock in doesn't ask where the pieces go: they start on the shop's first rack, and a stock count moves them. 3. Print the tags (40 × 30 mm, or 50 × 25 mm) on a Bluetooth label printer, or send them to the shop laptop. Each piece gets a code like `D-1020-3`. Website photos are also here |
 | **Sale** (kumkum red) | Workers | Scan tags (Bluetooth scanner, camera or typing), change a price, take the WhatsApp number and payment, complete the sale. The customer gets a GST bill link on WhatsApp |
 | **Master** (neel blue) | Owner only | Today's sales, stock at cost and margin; inventory search; exhibitions (stall fee, pieces out and back, what is left after the fee; closing a show marks unreturned pieces missing); count stock (pieces not found on a rack are marked missing, pieces found there move there; pieces that reached the rack after the count began are left alone); profit and GST on the laptop dashboard; shop settings (name, address, GSTIN, racks and rooms) |
 
@@ -71,8 +71,11 @@ that understands TSPL (most cheap 2-inch thermal label printers do).
 - **Printer settings** on the tags screen: **Label size** is 40 × 30 mm (the
   shop's rolls) or 50 × 25 mm. **Printer make** is worked out from the
   printer's name: Phomemo printers (M110, M220…) get Phomemo's own commands,
-  everything else gets TSPL. The 40 × 30 mm tag also carries the shop's
-  Instagram, @rangoli.poonam, under RANGOLI.
+  everything else gets TSPL. The 40 × 30 mm tag has RANGOLI, the shop's
+  phone (75691 78501) and Instagram (rangoli.poonam) on top, then the
+  barcode, the name on one line, and the price and size
+  in a black band. A piece saved before sizes were required gets an empty
+  box there to write the size in.
 - A Phomemo printer talks to one device at a time. Close the Phomemo app on
   any phone before connecting from Rangoli Stock.
 - If a Phomemo printer ever stops printing and its light says it is waiting

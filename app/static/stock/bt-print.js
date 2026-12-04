@@ -11,17 +11,15 @@
 (() => {
   'use strict';
 
-  const INSTAGRAM = '@rangoli.poonam';
+  const SHOP_PHONE = '75691 78501';
+  const INSTAGRAM = 'rangoli.poonam';
+  const FACE = '"Anek Latin", "Segoe UI", Roboto, Arial, sans-serif';
 
-  // Where each part of the tag goes, in mm from the top left, for each roll
-  // size. Text entries are [x, baseline, font size]; the size and the price
-  // are right-aligned at their x. Only the taller tag has room for Instagram.
+  // The tag for each roll size. The 40 x 30 mm tag is drawn by drawBand();
+  // for the 50 x 25 mm tag, text entries are [x, baseline, font size] in mm
+  // from the top left, and the size and the price are right-aligned at their x.
   const LABELS = {
-    '40x30': {
-      w: 40, h: 30, side: 2.5,
-      brand: [2.5, 4.6, 2.7], insta: [2.5, 7.6, 2.3], size: [37.5, 6.2, 3.3],
-      bars: [9, 8.5], code: [21.2, 3.2], title: [2.5, 27, 2.7], price: [37.5, 27.2, 4.2],
-    },
+    '40x30': { w: 40, h: 30, style: 'band' },
     '50x25': {
       w: 50, h: 25, side: 2,
       brand: [2, 4.3, 2.7], size: [48, 4.5, 3.3],
@@ -89,6 +87,130 @@
   // ── drawing a tag ──────────────────────────────────────────────────────
   const layout = () => LABELS[settings.label] || LABELS['40x30'];
 
+  // The 40 x 30 mm tag is set in the app's own typeface. Canvas draws a web
+  // font only once it has loaded, so load it (with the subset that has the ₹
+  // sign) before printing, and redraw the preview when it arrives.
+  const fontsReady = new Promise((resolve) => {
+    if (!document.fonts || !document.fonts.load) { resolve(); return; }
+    const go = () => {
+      document.fonts.load(`700 24px ${FACE}`, '₹0123456789 RANGOLI SIZE rangoli.poonam…')
+        .then(() => { changed(); resolve(); }, resolve);
+      setTimeout(resolve, 4000); // offline with no saved copy: print in the fallback face
+    };
+    if (document.readyState === 'complete') go(); else window.addEventListener('load', go, { once: true });
+  });
+
+  /** Code 128 bars across the middle of the tag, as wide as fits in steps of whole dots. */
+  function barcode(ctx, code, w, top, height, mm) {
+    const widths = code128(code);
+    const modules = widths.reduce((a, b) => a + b, 0);
+    let module = Math.max(1, Math.round(mm(0.25)));
+    while (module > 1 && modules * module > w - mm(4)) module -= 1;
+    let x = Math.round((w - modules * module) / 2);
+    widths.forEach((n, i) => {
+      if (i % 2 === 0) ctx.fillRect(x, Math.round(top), n * module, Math.round(height));
+      x += n * module;
+    });
+  }
+
+  /** The 40 x 30 mm tag: name, contacts, barcode, then price and size in a black band. */
+  function drawBand(ctx, label, w, mm) {
+    const setFont = (weight, sizeMm, stretch) => {
+      ctx.font = `${weight} ${Math.round(mm(sizeMm))}px ${FACE}`;
+      if ('fontStretch' in ctx) ctx.fontStretch = stretch || 'normal';
+    };
+    // Text with extra room between the letters, drawn letter by letter so it
+    // looks the same in every browser.
+    const spaced = (text, x, y, trackMm, align) => {
+      const chars = [...text];
+      const widths = chars.map((c) => ctx.measureText(c).width);
+      const gap = mm(trackMm);
+      const total = widths.reduce((a, b) => a + b, 0) + gap * (chars.length - 1);
+      let at = align === 'center' ? x - total / 2 : align === 'right' ? x - total : x;
+      ctx.textAlign = 'left';
+      chars.forEach((c, i) => { ctx.fillText(c, at, y); at += widths[i] + gap; });
+    };
+    const fit = (text, room) => {
+      while (text && ctx.measureText(text).width > room) text = text.slice(0, -2).trimEnd() + '…';
+      return text;
+    };
+    const box = (x, y, bw, bh, r) => {
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.arcTo(x + bw, y, x + bw, y + bh, r);
+      ctx.arcTo(x + bw, y + bh, x, y + bh, r);
+      ctx.arcTo(x, y + bh, x, y, r);
+      ctx.arcTo(x, y, x + bw, y, r);
+      ctx.closePath();
+    };
+    ctx.textBaseline = 'alphabetic';
+    ctx.lineWidth = Math.max(2, Math.round(mm(0.25)));
+    ctx.strokeStyle = '#000';
+
+    setFont(700, 3.0, 'expanded');
+    spaced('RANGOLI', w / 2, mm(4.4), 0.45, 'center');
+
+    // Phone on the left, Instagram on the right, each after a small icon.
+    setFont(500, 2.25);
+    const icon = mm(2.15);
+    const line = mm(7.6);
+    const top = line - icon - mm(0.05);
+    const phoneW = icon * 0.62;
+    box(mm(2.5), top, phoneW, icon, phoneW * 0.28);
+    ctx.stroke();
+    ctx.fillRect(mm(2.5) + phoneW * 0.42, top + icon * 0.74, phoneW * 0.16, icon * 0.1);
+    ctx.textAlign = 'left';
+    ctx.fillText(SHOP_PHONE, mm(2.5) + phoneW + mm(0.7), line);
+    ctx.textAlign = 'right';
+    ctx.fillText(INSTAGRAM, mm(37.5), line);
+    const ix = mm(37.5) - ctx.measureText(INSTAGRAM).width - mm(0.7) - icon;
+    box(ix, top, icon, icon, icon * 0.3);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(ix + icon / 2, top + icon / 2, icon * 0.24, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(ix + icon * 0.78, top + icon * 0.24, Math.max(1, icon * 0.07), 0, Math.PI * 2);
+    ctx.fill();
+
+    barcode(ctx, label.code, w, mm(8.9), mm(7.4), mm);
+
+    // One line under the bars: the name. The bars carry the code.
+    setFont(500, 3.1, 'condensed');
+    ctx.textAlign = 'center';
+    ctx.fillText(fit(label.title || '', mm(35)), w / 2, mm(19.7));
+
+    // The price, and the size, reversed out of a black band.
+    box(mm(1.5), mm(21), mm(37), mm(7.8), mm(1.3));
+    ctx.fill();
+    ctx.fillStyle = '#fff';
+    setFont(700, 5.4);
+    ctx.textAlign = 'left';
+    const priceText = inr(label.price_paise);
+    ctx.fillText(priceText, mm(3.4), mm(26.9));
+    const priceW = ctx.measureText(priceText).width;
+    const size = String(label.size || '').trim();
+    if (size) {
+      // Shrink the size text until it clears the price.
+      const text = /^free/i.test(size) ? 'FREE SIZE' : `SIZE ${size.toUpperCase()}`;
+      const room = mm(36.6) - mm(3.4) - priceW - mm(2);
+      const across = () => ctx.measureText(text).width + mm(0.15) * (text.length - 1);
+      let sizeMm = 3.0;
+      setFont(600, sizeMm, 'semi-expanded');
+      while (sizeMm > 1.8 && across() > room) { sizeMm -= 0.2; setFont(600, sizeMm, 'semi-expanded'); }
+      spaced(text, mm(36.6), mm(26.3), 0.15, 'right');
+    } else {
+      // A piece saved before sizes were asked for: a white box to write it in.
+      box(mm(27.6), mm(22), mm(9.9), mm(5.8), mm(0.9));
+      ctx.fill();
+      ctx.fillStyle = '#000';
+      setFont(600, 1.5, 'semi-expanded');
+      spaced('SIZE', mm(28.4), mm(23.7), 0.1, 'left');
+    }
+    ctx.fillStyle = '#000';
+    if ('fontStretch' in ctx) ctx.fontStretch = 'normal';
+  }
+
   function dims(dpi) {
     const L = layout();
     const dpm = (dpi || 203) / 25.4;
@@ -106,6 +228,10 @@
     ctx.fillRect(0, 0, w, h);
     ctx.fillStyle = '#000';
     ctx.textBaseline = 'alphabetic';
+    if (L.style === 'band') {
+      drawBand(ctx, label, w, mm);
+      return canvas;
+    }
     const font = (weight, sizeMm, family) => `${weight} ${Math.round(mm(sizeMm))}px ${family || 'Arial, Helvetica, sans-serif'}`;
 
     ctx.font = font(700, L.brand[2]);
@@ -114,28 +240,13 @@
     ctx.fillText('RANGOLI', mm(L.brand[0]), mm(L.brand[1]));
     if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
 
-    if (L.insta) {
-      ctx.font = font(400, L.insta[2]);
-      ctx.fillText(INSTAGRAM, mm(L.insta[0]), mm(L.insta[1]));
-    }
-
     if (label.size) {
       ctx.font = font(700, L.size[2]);
       ctx.textAlign = 'right';
       ctx.fillText(`Size ${label.size}`, mm(L.size[0]), mm(L.size[1]));
     }
 
-    const widths = code128(label.code);
-    const modules = widths.reduce((a, b) => a + b, 0);
-    let module = Math.max(1, Math.round(mm(0.25)));
-    while (module > 1 && modules * module > w - mm(4)) module -= 1;
-    let x = Math.round((w - modules * module) / 2);
-    const top = Math.round(mm(L.bars[0]));
-    const barH = Math.round(mm(L.bars[1]));
-    widths.forEach((n, i) => {
-      if (i % 2 === 0) ctx.fillRect(x, top, n * module, barH);
-      x += n * module;
-    });
+    barcode(ctx, label.code, w, mm(L.bars[0]), mm(L.bars[1]), mm);
 
     ctx.font = font(700, L.code[1], 'Menlo, Consolas, "Courier New", monospace');
     ctx.textAlign = 'center';
@@ -425,6 +536,7 @@
       if (!(await choose())) throw new Error('Choose the label printer first.');
     }
     set({ status: 'printing', done: 0, total: labels.length, error: '' });
+    await fontsReady;
     try {
       const phomemo = language() === 'phomemo';
       for (let i = 0; i < labels.length; i += 1) {
