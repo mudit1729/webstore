@@ -133,7 +133,7 @@ def website_dict(product: Product) -> dict:
         "label": WEBSITE_NAMES.get(product.status, product.status),
         "on": showing,
         "page_url": f"{base}/d/{product.dress_id}" if showing else None,
-        "photo_url": f"/stock/api/products/{product.dress_id}/photo?v={photo.version}" if photo else None,
+        "photo_url": f"/team/api/products/{product.dress_id}/photo?v={photo.version}" if photo else None,
         "has_photo": photo is not None,
         "in_stock": in_stock,
         "description": product.description or "",
@@ -368,19 +368,19 @@ def _website_price(product: Product) -> None:
 
 def remove_piece(code) -> dict:
     """A piece added by mistake goes, if it was never sold (a bill that was
-    cancelled doesn't count). A supplier bill left with no pieces goes too."""
+    cancelled doesn't count). Its supplier bill always stays, with the
+    photo of the bill, even when this was the bill's last piece."""
     piece = _piece(code)
     why = _why_not_remove(piece)
     if why:
         raise StockError(why)
     product, code, bill = piece.product, piece.code, piece.bill
     changes = [f"Removed {piece.code} ({product.title}{', size ' + piece.size if piece.size else ''}, {format_inr(piece.price_paise)})"]
-    bill_gone = bill is not None and Piece.query.filter(Piece.bill_id == bill.id, Piece.id != piece.id).count() == 0
-    if bill_gone:
+    if bill is not None and Piece.query.filter(Piece.bill_id == bill.id, Piece.id != piece.id).count() == 0:
         supplier = bill.supplier.name if bill.supplier else ""
         changes.append(
             f"Supplier bill {bill.bill_no or 'without a number'}{' from ' + supplier if supplier else ''} "
-            "had no other pieces, so it was removed too"
+            "has no pieces left; the bill is kept"
         )
     StockMove.query.filter_by(piece_id=piece.id).delete(synchronize_session=False)
     # a cancelled bill keeps its lines (code, name, size, price) without the piece
@@ -396,8 +396,6 @@ def remove_piece(code) -> dict:
     db.session.add(StockEdit(kind="PIECE_REMOVED", code=piece.code, piece_id=piece.id, changes=changes))
     db.session.delete(piece)
     db.session.flush()
-    if bill_gone:
-        db.session.delete(bill)
     if product.pieces.count() == 0 and product.status in ("PUBLISHED", "SOLD_OUT"):
         product.status = "HIDDEN"  # nothing of it left to sell
         _audit("HIDE", product, reason="its only piece was removed")
@@ -405,7 +403,7 @@ def remove_piece(code) -> dict:
         _website_price(product)
         refresh_product(product)
     db.session.commit()
-    return {"removed": code, "dress_id": product.dress_id, "bill_removed": bill_gone}
+    return {"removed": code, "dress_id": product.dress_id}
 
 
 def removed_since(cutoff: datetime) -> list[str]:

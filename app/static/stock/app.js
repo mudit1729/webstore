@@ -1,12 +1,13 @@
-/* Rangoli Stock — the shop's phone app.
+/* The shop's phone app, served at two addresses.
  *
- * Three views:
- *   Stock in (workers)  a supplier bill becomes pieces, and their tags print on
+ * Rangoli Team (/team), for everyone in the shop:
+ *   Stock in          a supplier bill becomes pieces, and their tags print on
  *                     a Bluetooth label printer (bt-print.js).
- *   Sale (workers)    scan the tags, take payment, send the bill on WhatsApp.
- *   Master (owner)    inventory, suppliers, customers, exhibitions and the figures,
- *                     behind a second, owner-only password that locks again
- *                     after 10 idle minutes or when the phone leaves Master.
+ *   Sale              scan the tags, take payment, send the bill on WhatsApp.
+ * Rangoli Master (/master), for the owner:
+ *   inventory, suppliers, customers, exhibitions, the figures and settings,
+ *   behind a second, owner-only password that locks again after 10 idle
+ *   minutes. On a laptop /master moves on to the bigger dashboard.
  *
  * Plain JavaScript, no build step. The phone keeps its own copy of the stock
  * list (without costs), so scanning works with no signal. Every change (a
@@ -16,6 +17,9 @@
  */
 (() => {
   'use strict';
+
+  const APP = document.body.dataset.app === 'master' ? 'master' : 'team';
+  const BASE = '/' + APP;
 
   const RP = window.RangoliPrinter || { supported: false, state: { status: 'idle' }, settings: { dpi: 203 }, onChange: () => {} };
 
@@ -118,7 +122,7 @@
     master: null,
     exList: [],
     exDetail: {},
-    inv: { q: '', status: 'IN_STOCK', data: null, loading: false, error: '' },
+    inv: { q: '', status: 'IN_STOCK', place: '', data: null, loading: false, error: '' },
     printer: null,
     online: navigator.onLine !== false,
     busy: false,
@@ -159,7 +163,17 @@
     S.exList = [];
     S.exDetail = {};
     S.inv.data = null;
+    resetOwnerViews();
   }
+
+  // Business stats, bills, suppliers and customers: never kept on the phone.
+  function resetOwnerViews() {
+    S.stats = { month: null, data: null, error: '', editCosts: false, costsError: '', costDraft: null, q: '', bills: null, billsError: '' };
+    S.saleFix = {};
+    S.sup = { data: null, error: '' };
+    S.cust = { data: null, error: '' };
+  }
+  resetOwnerViews();
 
   function setOwner(info) {
     if (info && info.unlocked) {
@@ -176,7 +190,7 @@
     const was = S.owner && S.owner.unlocked;
     setOwner(null);
     S.ui.ownerError = '';
-    if (was && tellServer && S.online) api('/stock/api/owner/lock', { method: 'POST', json: {} }).catch(() => {});
+    if (was && tellServer && S.online) api('/team/api/owner/lock', { method: 'POST', json: {} }).catch(() => {});
   }
 
   // Using Master keeps it open. Scanning a rack doesn't call the server, so
@@ -187,7 +201,7 @@
     S.owner.until = now + OWNER_IDLE;
     if (now - lastPing > 120e3 && S.online) {
       lastPing = now;
-      api('/stock/api/owner?touch=1').then((info) => {
+      api('/team/api/owner?touch=1').then((info) => {
         if (!info.unlocked) { setOwner(info); render(); }
       }).catch(() => {});
     }
@@ -224,7 +238,7 @@
     let data = {};
     try { data = await res.json(); } catch (e) { /* not JSON */ }
     if (res.status === 401) {
-      location.href = '/stock/login?next=/stock';
+      location.href = '/team/login?next=' + BASE;
       throw new ApiError('Signed out', 401);
     }
     if (res.status === 403 && data.error === 'owner_locked') {
@@ -288,7 +302,7 @@
     try {
       while (S.outbox.length) {
         const batch = S.outbox.slice(0, 25);
-        const { results } = await api('/stock/api/ops', { method: 'POST', json: { ops: batch } });
+        const { results } = await api('/team/api/ops', { method: 'POST', json: { ops: batch } });
         const done = new Set();
         (results || []).forEach((r) => {
           if (r.retry) return; // the server was busy: stays in the outbox, sent again next time
@@ -329,7 +343,7 @@
 
   async function pull(full) {
     const query = !full && S.since ? '?since=' + encodeURIComponent(S.since) : '';
-    const data = await api('/stock/api/sync' + query);
+    const data = await api('/team/api/sync' + query);
     if (data.full) S.pieces = {};
     data.pieces.forEach((p) => { S.pieces[p.c] = p; });
     // Pieces the owner deleted on the laptop (added by mistake): forget them,
@@ -392,11 +406,11 @@
     try {
       await pull(full || failed);
       if (home || sale) {
-        S.home = await api('/stock/api/home');
+        S.home = await api('/team/api/home');
         save('home');
       }
       if (home) {
-        if (viewOf(route()) === 'master' && ownerOpen()) S.master = await api('/stock/api/master', { background: true });
+        if (viewOf(route()) === 'master' && ownerOpen()) S.master = await api('/team/api/master', { background: true });
       }
     } catch (e) { /* offline: keep what we have */ }
     paintStatus();
@@ -409,7 +423,7 @@
     const el = document.activeElement;
     if (el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && el.id !== 'scan-input') return true;
     const screen = route();
-    return (screen === 'exhibitions' && S.ui.newEx) || screen === 'settings';
+    return (screen === 'exhibitions' && S.ui.newEx) || screen === 'settings' || (screen === 'stats' && S.stats.editCosts);
   }
 
   // ── feedback ────────────────────────────────────────────────────────
@@ -459,25 +473,47 @@
     record: 'record', tags: 'record', photos: 'record',
     sale: 'sale', exchange: 'sale',
     master: 'master', inventory: 'master', exhibitions: 'master', scan: 'master', settings: 'master',
+    suppliers: 'master', customers: 'master', stats: 'master',
   };
   const LEGACY = { home: null, sell: 'sale', add: 'record', more: 'settings' };
-  const isRoute = (name) => name in ROUTE_VIEW || /^exhibition-\d+$/.test(name) || /^piece-[A-Za-z0-9-]+$/.test(name);
+  const isRoute = (name) => name in ROUTE_VIEW || /^(exhibition|bill)-\d+$/.test(name) || /^piece-[A-Za-z0-9-]+$/.test(name);
   const viewOf = (name) => ROUTE_VIEW[name] || 'master';
   const tagsWaiting = () => !!(S.tags && S.tags.codes && S.tags.codes.length && S.tags.stage !== 'done');
   const entryFor = (view) => (view === 'record' ? (tagsWaiting() && !S.bill ? 'tags' : 'record') : view);
 
+  const homeOf = () => (APP === 'master' ? 'master' : entryFor(store.get('lastView', 'sale')));
+  const ownApp = (name) => ((viewOf(name) === 'master') === (APP === 'master'));
+
   function route() {
     const raw = (location.hash || '').slice(1);
-    if (isRoute(raw)) return raw;
-    if (LEGACY[raw]) return LEGACY[raw];
-    return entryFor(store.get('lastView', 'sale'));
+    const name = isRoute(raw) ? raw : (LEGACY[raw] || '');
+    return name && ownApp(name) ? name : homeOf();
+  }
+
+  // A link into the other app (an old bookmark, say) opens that app.
+  function otherApp() {
+    const raw = (location.hash || '').slice(1);
+    const name = isRoute(raw) ? raw : LEGACY[raw];
+    return name && !ownApp(name) ? (APP === 'master' ? '/team#' : '/master#') + name : null;
+  }
+
+  // Master on a laptop is the dashboard: same sections, more room.
+  const DASH_HASH = { inventory: 'inventory', suppliers: 'suppliers', customers: 'customers', exhibitions: 'exhibitions', stats: 'stats', settings: 'settings' };
+  function laptopDashboard() {
+    if (APP !== 'master' || /[?&]phone\b/.test(location.search)) return null;
+    if (!matchMedia('(min-width: 1000px) and (pointer: fine)').matches) return null;
+    const raw = (location.hash || '').slice(1);
+    if (raw === 'scan') return null; // racks are scanned with this screen, even on a laptop
+    const hash = /^(piece|bill)-/.test(raw) ? raw : (DASH_HASH[raw] || (raw.startsWith('exhibition-') ? 'exhibitions' : ''));
+    return '/master/dashboard' + (hash ? '#' + hash : '');
   }
   const go = (name) => { if ((location.hash || '').slice(1) === name) render(); else location.hash = name; };
 
   // ── shared pieces of a screen ─────────────────────────────────────────
   function switcher(view) {
     const tab = (id, label, icon) => `<button type="button" class="vtab vtab-${id}" data-act="view" data-to="${id}"${view === id ? ' aria-current="page"' : ''}>${icon || ''}${label}</button>`;
-    return `<nav class="views" aria-label="Views">${tab('record', 'Stock in')}${tab('sale', 'Sale')}${tab('master', 'Master', ownerOpen() ? ICON.unlock : ICON.lock)}</nav>`;
+    if (APP === 'master') return '';
+    return `<nav class="views" aria-label="Views">${tab('record', 'Stock in')}${tab('sale', 'Sale')}</nav>`;
   }
 
   // sub is HTML: callers escape what goes in it.
@@ -593,7 +629,7 @@
       const photo = await shrinkPhoto(file, 2200, 0.88);
       const form = new FormData();
       form.append('photo', photo, 'bill.jpg');
-      const read = await api('/stock/api/bills/read', { method: 'POST', form });
+      const read = await api('/team/api/bills/read', { method: 'POST', form });
       const place = shelfPlaces()[0];
       S.bill = {
         bill_id: read.bill_id, error: read.error, supplier: read.supplier, read_supplier: read.supplier || '', supplier_gstin: read.supplier_gstin,
@@ -749,7 +785,7 @@
     if (!RP.supported) {
       return `<section class="card printer-card"><div class="row nowrap"><span class="p-icon">${ICON.printer}</span>
         <span class="what"><strong>No Bluetooth in this browser</strong>
-        <span class="small muted">To print from this phone, use Chrome on an Android phone. On an iPhone, open www.rangoli-boutique.com/stock in the Bluefy browser.</span></span></div></section>`;
+        <span class="small muted">To print from this phone, use Chrome on an Android phone. On an iPhone, open www.rangoli-boutique.com/team in the Bluefy browser.</span></span></div></section>`;
     }
     const st = RP.state;
     const line = {
@@ -805,7 +841,7 @@
     }).join('');
     let stage;
     if (p) stage = `<canvas id="tag-canvas" class="tag-canvas" role="img" aria-label="Tag ${esc(preview)}" data-code="${esc(preview)}"></canvas>`;
-    else if (S.online) stage = `<img class="tag-canvas" src="/stock/tag/${encodeURIComponent(preview)}.svg" alt="Tag ${esc(preview)}">`;
+    else if (S.online) stage = `<img class="tag-canvas" src="/team/tag/${encodeURIComponent(preview)}.svg" alt="Tag ${esc(preview)}">`;
     else stage = `<p class="muted">${esc(preview)} is not on this phone yet.</p>`;
     const n = tags.codes.length;
     const printing = RP.state.status === 'printing' || RP.state.status === 'connecting';
@@ -896,7 +932,7 @@
       const photo = await shrinkPhoto(file, 1600, 0.86);
       const form = new FormData();
       form.append('photo', photo, 'photo.jpg');
-      const r = await api(`/stock/api/products/${encodeURIComponent(dressId)}/photo`, { method: 'POST', form });
+      const r = await api(`/team/api/products/${encodeURIComponent(dressId)}/photo`, { method: 'POST', form });
       toast(r.status === 'PUBLISHED' ? `${dressId} is on the website now.` : `Photo saved. ${dressId} goes on the website once its tag is printed.`);
       S.ui.photoFor = null;
       syncNow({ home: true });
@@ -1279,7 +1315,7 @@
     render();
     try {
       await flush(); // a sale made on this phone a moment ago must reach the server first
-      const { bills } = await api('/stock/api/sales/find?q=' + encodeURIComponent(q));
+      const { bills } = await api('/team/api/sales/find?q=' + encodeURIComponent(q));
       X.loading = false;
       const code = normCode(q);
       const first = bills[0];
@@ -1364,7 +1400,8 @@
         <h1 class="screen-title">Master is for the owner</h1>
         <p class="muted">Inventory, suppliers, customers, exhibitions and business stats.</p></div>
       ${body}
-      <p class="small muted center">Master locks again after 10 minutes without use, or as soon as this phone goes back to Stock in or Sale.</p>
+      <p class="small muted center">Master locks again after 10 minutes without use.</p>
+      <p class="small center"><a href="/team">Looking for Stock in or Sale?</a></p>
     </section>`;
   }
 
@@ -1378,8 +1415,9 @@
       const target = { exhibition: `exhibition-${a.exhibition_id}` }[a.kind];
       const record = a.kind === 'tags' || a.kind === 'photo';
       attention.push(listRow({
-        act: a.kind === 'missing' ? 'invMissing' : (target ? 'go' : null), to: target, href: a.kind === 'old' ? '/stock/dashboard#pieces' : null,
-        title: a.title, detail: a.kind === 'photo' ? `${a.detail} · add photos in Stock in` : a.detail,
+        act: a.kind === 'missing' ? 'invMissing' : (target || a.kind === 'old' ? 'go' : null), to: a.kind === 'old' ? 'stats' : target,
+        href: { photo: '/team#photos', tags: '/team#tags' }[a.kind] || null,
+        title: a.title, detail: a.kind === 'photo' ? `${a.detail} · opens Stock in` : a.detail,
         dot: a.kind === 'missing' ? 'bad' : (record ? 'off' : 'warn'),
       }));
     });
@@ -1400,10 +1438,10 @@
       </section>
       <nav class="tiles" aria-label="Master">
         ${tile({ to: 'inventory' }, ICON.list, 'Inventory', 'Find and change a piece')}
-        ${tile({ href: '/stock/dashboard#suppliers' }, ICON.truck, 'Suppliers', 'Their bills and pieces')}
-        ${tile({ href: '/stock/dashboard#customers' }, ICON.people, 'Customers', 'Who bought what')}
+        ${tile({ to: 'suppliers' }, ICON.truck, 'Suppliers', 'What each one sells')}
+        ${tile({ to: 'customers' }, ICON.people, 'Customers', 'Who bought what')}
         ${tile({ to: 'exhibitions' }, ICON.show, 'Exhibitions', 'Pieces out and back')}
-        ${tile({ href: '/stock/dashboard#overview' }, ICON.chart, 'Business stats', 'Profit and sales by month')}
+        ${tile({ to: 'stats' }, ICON.chart, 'Business stats', 'Profit, sales and bills')}
         ${tile({ to: 'settings' }, ICON.sliders, 'Settings', 'Racks and bill details')}
       </nav>
       ${attention.length ? `<section class="stack tight" aria-labelledby="attn"><h2 class="section-title" id="attn">Needs attention</h2><div class="list">${attention.join('')}</div></section>` : (m ? '' : '<p class="muted small">Loading…</p>')}
@@ -1439,8 +1477,8 @@
     const seq = ++invSeq;
     S.inv.error = '';
     try {
-      const qs = new URLSearchParams({ q: S.inv.q, status: S.inv.status });
-      const d = await api('/stock/api/reports/pieces?' + qs);
+      const qs = new URLSearchParams({ q: S.inv.q, status: S.inv.status, place: S.inv.place });
+      const d = await api('/team/api/reports/pieces?' + qs);
       if (seq === invSeq) S.inv.data = d;
     } catch (e) {
       if (seq === invSeq && e.status !== 403) S.inv.error = e.message;
@@ -1448,7 +1486,15 @@
     if (seq === invSeq) paintInventory();
   }
 
+  function invPlaces() {
+    const places = (S.inv.data && S.inv.data.places) || S.inv.places || [];
+    if (S.inv.data) S.inv.places = S.inv.data.places;
+    return `<option value="">All places</option>${places.map((p) => `<option value="${esc(p.id)}"${String(p.id) === String(S.inv.place) ? ' selected' : ''}>${esc(p.name)}${p.active ? '' : ' (closed)'}</option>`).join('')}`;
+  }
+
   function paintInventory() {
+    const place = document.getElementById('inv-place');
+    if (place && place.options.length === 1 && S.inv.data && S.inv.data.places.length) place.innerHTML = invPlaces();
     const results = document.getElementById('inv-results');
     if (results) results.innerHTML = invResults();
     const sub = document.getElementById('inv-sub');
@@ -1465,6 +1511,7 @@
         <input id="inv-q" type="search" value="${esc(inv.q)}" placeholder="Code, name, size or supplier" aria-label="Search pieces" autocapitalize="off" spellcheck="false" enterkeyhint="search">
         ${cameraButton()}</form>
       <div class="picks" role="group" aria-label="Show">${statuses.map(([id, label]) => `<button class="pick" data-act="invStatus" data-id="${id}" aria-pressed="${inv.status === id}">${label}</button>`).join('')}</div>
+      <label class="field"><span>Place</span><select id="inv-place">${invPlaces()}</select></label>
       <div id="inv-results" class="stack tight">${invResults()}</div>
     </section>`;
   };
@@ -1477,7 +1524,7 @@
     const cur = S.piece[code] || (S.piece[code] = {});
     cur.error = '';
     try {
-      cur.data = await api(`/stock/api/pieces/${encodeURIComponent(code)}`);
+      cur.data = await api(`/team/api/pieces/${encodeURIComponent(code)}`);
     } catch (e) {
       if (e.status !== 403) cur.error = e.message;
     }
@@ -1603,7 +1650,7 @@
     render();
     let ok = false;
     try {
-      const r = await api(`/stock/api/pieces/${encodeURIComponent(code)}`, { method: 'POST', json: body });
+      const r = await api(`/team/api/pieces/${encodeURIComponent(code)}`, { method: 'POST', json: body });
       cur.data = r;
       cur.draft = null;
       cur.msg = { text: r.note || done };
@@ -1639,7 +1686,7 @@
     if (!S.online) { toast('This needs a connection.', true); return; }
     const cur = S.piece[code] || {};
     try {
-      await api(`/stock/api/pieces/${encodeURIComponent(code)}/remove`, { method: 'POST', json: {} });
+      await api(`/team/api/pieces/${encodeURIComponent(code)}/remove`, { method: 'POST', json: {} });
       delete S.pieces[code];
       save('pieces');
       delete S.piece[code];
@@ -1662,7 +1709,7 @@
       const photo = await shrinkPhoto(file, 1600, 0.86);
       const form = new FormData();
       form.append('photo', photo, 'photo.jpg');
-      const r = await api(`/stock/api/products/${encodeURIComponent(dressId)}/photo`, { method: 'POST', form });
+      const r = await api(`/team/api/products/${encodeURIComponent(dressId)}/photo`, { method: 'POST', form });
       toast(r.status === 'PUBLISHED' ? `${dressId} is on the website now.` : 'Photo saved.');
       S.piece[code] = S.piece[code] || {};
       S.piece[code].note = '';
@@ -1678,7 +1725,7 @@
     if (!S.online) { toast('This needs a connection.', true); return; }
     S.ui.webBusy = true; render();
     try {
-      const r = await api(`/stock/api/products/${encodeURIComponent(dressId)}/website`, { method: 'POST', json: { on } });
+      const r = await api(`/team/api/products/${encodeURIComponent(dressId)}/website`, { method: 'POST', json: { on } });
       const cur = S.piece[code] || (S.piece[code] = {});
       if (cur.data && r.website) cur.data.website = r.website;
       cur.note = r.note || (on ? (r.website && r.website.status === 'SOLD_OUT' ? 'On the website, marked sold out because none are in stock.' : 'It is on the website now.') : 'It is off the website.');
@@ -1689,6 +1736,378 @@
     S.ui.webBusy = false;
     render();
   }
+
+  // ── Master: business stats, and the bills inside it ───────────────────
+  let statsSeq = 0;
+  async function loadStats(quiet) {
+    const st = S.stats;
+    const seq = ++statsSeq;
+    st.error = '';
+    try {
+      const d = await api('/team/api/reports/month' + (st.month ? '?month=' + encodeURIComponent(st.month) : ''), { background: !!quiet });
+      if (seq !== statsSeq) return;
+      st.data = d;
+      st.month = d.month;
+    } catch (e) {
+      if (seq === statsSeq && e.status !== 403) st.error = e.message;
+    }
+    if (seq === statsSeq && route() === 'stats' && !busyTyping()) render();
+  }
+
+  let billsTimer = null;
+  let billsSeq = 0;
+  async function loadBills() {
+    const st = S.stats;
+    const seq = ++billsSeq;
+    st.billsError = '';
+    try {
+      const q = st.q.trim();
+      const d = await api('/team/api/sales' + (q ? '?q=' + encodeURIComponent(q) : ''));
+      if (seq === billsSeq) st.bills = d;
+    } catch (e) {
+      if (seq === billsSeq && e.status !== 403) st.billsError = e.message;
+    }
+    if (seq === billsSeq) paintBills();
+  }
+
+  function paintBills() {
+    const out = document.getElementById('bills-out');
+    if (out) out.innerHTML = billsList();
+  }
+
+  function billsList() {
+    const st = S.stats;
+    if (st.billsError) return alertBox('bad', 'Could not load the bills', st.billsError);
+    const d = st.bills;
+    if (!d) return '<p class="muted small">Loading…</p>';
+    if (!d.sales.length) return `<p class="muted">${st.q.trim() ? 'No bill matches.' : 'No sales yet.'}</p>`;
+    const rows = d.sales.map((s) => `<button type="button" class="item item-btn" data-act="go" data-to="bill-${esc(s.id)}"><span class="what">
+        <span><span class="code">${esc(s.bill_no)}</span> ${s.customer_name ? esc(s.customer_name) : '<span class="muted">No name</span>'}</span>
+        <span class="small muted">${esc([s.cancelled ? 'Cancelled' : '', fmtDay(s.at, { day: 'numeric', month: 'short' }), count(s.pieces, 'piece'), s.payment_label, s.place, s.exchange_of ? `Exchange for ${s.exchange_of}` : ''].filter(Boolean).join(' · '))}</span></span>
+      <span class="num-col"><span class="price${s.cancelled ? ' muted' : ''}">${inr(s.total_paise)}</span></span>${ICON.chevron}</button>`).join('');
+    const more = d.sales.length >= d.limit ? `<p class="small muted">The latest ${d.limit}. Search to find an older bill.</p>` : '';
+    return `<div class="list">${rows}</div>${more}`;
+  }
+
+  SCREENS.stats = () => {
+    const st = S.stats;
+    const r = st.data;
+    if (!r) {
+      return `<section class="screen">${topBar('Business stats', { back: 'master' })}
+        ${st.error ? alertBox('bad', 'Could not load the figures', st.error) : '<p class="muted small">Loading…</p>'}</section>`;
+    }
+    const short = r.label.split(' ')[0];
+    const missing = Object.entries(r.costs).filter(([, v]) => v === null).map(([k]) => (k === 'staff' ? 'staff' : 'rent'));
+    const end = r.stock_end;
+    const row = (label, value, strong) => `<div class="spread"><span>${strong ? `<strong>${label}</strong>` : label}</span><span class="price">${strong ? `<strong>${value}</strong>` : value}</span></div>`;
+    const cost = (v) => (v === null ? '<span class="muted">not added</span>' : inr(-v));
+    const typed = st.costDraft || {};
+    const costIn = (name, v) => esc(name in typed ? typed[name] : (v === null ? '' : rupees(v)));
+
+    const months = `<label class="field"><span>Month</span><select id="stats-month">${r.months.map((m) => `<option value="${esc(m.key)}"${m.key === r.month ? ' selected' : ''}>${esc(m.label)}</option>`).join('')}</select></label>`;
+    const glance = `<section class="ink-card" aria-label="${esc(r.label)} at a glance">
+        <div><span class="eyebrow">Profit${r.costs_complete ? '' : ' so far'}</span><span class="big">${inr(r.profit_paise)}</span>
+          <span class="small">${r.costs_complete ? 'after all costs' : `before ${missing.join(' and ')} costs`}</span></div>
+        <div><span class="eyebrow">Sales</span><span class="big">${inr(r.sales_paise)}</span>
+          <span class="small">${count(r.pieces_sold, 'piece')} on ${count(r.bills, 'bill')}${r.exchanges ? ` · ${count(r.exchanges, 'exchange')}` : ''}</span></div>
+      </section>`;
+    const costsForm = st.editCosts ? `<form class="stack" data-form="costs" novalidate>
+        <div class="grid-2">
+          <label class="field"><span>Staff and tailoring (₹)</span><input type="number" name="staff_inr" min="0" step="1" inputmode="numeric" value="${costIn('staff_inr', r.costs.staff)}"></label>
+          <label class="field"><span>Rent, electricity, other (₹)</span><input type="number" name="rent_inr" min="0" step="1" inputmode="numeric" value="${costIn('rent_inr', r.costs.rent)}"></label>
+        </div>
+        ${st.costsError ? `<p class="error small" role="alert">${esc(st.costsError)}</p>` : ''}
+        <button class="btn btn-primary btn-block" type="submit"${S.online ? '' : ' disabled'}>Save costs</button>
+        <button class="btn btn-quiet" type="button" data-act="statsCosts" data-on="0">Cancel</button></form>`
+      : `<button class="btn btn-block" data-act="statsCosts" data-on="1">${r.costs_complete ? 'Change' : 'Add'} ${esc(short)}'s costs</button>`;
+    const profit = `<section class="card stack" aria-labelledby="st-pl"><h2 class="section-title" id="st-pl">How the profit adds up</h2>
+        <div class="stack tight">
+          ${row('Sales', inr(r.sales_paise))}
+          ${row(`Cost of the ${count(r.pieces_sold, 'piece')}`, inr(-r.cost_paise))}
+          ${row('Left after the pieces', inr(r.sales_paise - r.cost_paise), true)}
+          ${row('Exhibition stall fees', inr(-r.stall_fees_paise))}
+          ${row('Staff and tailoring', cost(r.costs.staff))}
+          ${row('Rent, electricity, other', cost(r.costs.rent))}
+          ${row('Profit', inr(r.profit_paise), true)}
+        </div>
+        ${costsForm}
+        <div class="grid-2 btns"><a class="btn btn-small" href="/master/reports/sales-${esc(r.month)}.csv" download>Sales (CSV)</a>
+          <a class="btn btn-small" href="/master/reports/purchases-${esc(r.month)}.csv" download>Purchase bills (CSV)</a></div>
+        <p class="small muted">The two files are for the accountant.</p>
+      </section>`;
+    const stock = `<section class="card stack tight" aria-labelledby="st-stock"><h2 class="section-title" id="st-stock">Stock</h2>
+        ${row(`At cost, ${r.is_current ? 'now' : esc(fmtBillDate(r.last_day))}`, inr(end.cost_paise))}
+        ${row('Pieces', end.pieces.toLocaleString('en-IN'))}
+        ${row('Unsold 90+ days', `${count(end.old_pieces, 'piece')} · ${inr(end.old_cost_paise)}`)}
+      </section>`;
+    const oldest = r.oldest.length ? `<section class="stack tight" aria-labelledby="st-old"><h2 class="section-title" id="st-old">Oldest unsold pieces</h2>
+        <div class="list">${r.oldest.map((p) => `<button type="button" class="item item-btn" data-act="go" data-to="piece-${esc(p.code)}"><span class="what">
+            <span><span class="code">${esc(p.code)}</span> ${esc(p.title)}</span>
+            <span class="small muted">${esc([p.size ? sizeText(p.size) : '', p.supplier, `cost ${inr(p.cost_paise)}`].filter(Boolean).join(' · '))}</span></span>
+          <span class="num-col"><span class="price">${count(p.days, 'day')}</span></span>${ICON.chevron}</button>`).join('')}</div>
+        <p class="small muted">Take these to the next exhibition or mark them down.</p></section>` : '';
+    const sup = r.suppliers.length ? `<section class="stack tight" aria-labelledby="st-sup"><h2 class="section-title" id="st-sup">Suppliers: what sells</h2>
+        <div class="list">${r.suppliers.map((s) => `<div class="item"><span class="what"><strong>${esc(s.name)}</strong>
+            <span class="small muted">${esc(`${s.sold} of ${s.bought} sold`)}</span></span>
+          <span class="num-col"><span class="price">${s.sold_pct}%</span><span class="small muted">${s.margin_pct === null ? 'no sales yet' : `margin ${Math.round(s.margin_pct)}%`}</span></span></div>`).join('')}</div></section>` : '';
+    const where = r.where.length ? `<section class="stack tight" aria-labelledby="st-where"><h2 class="section-title" id="st-where">Where ${esc(short)}'s sales came from</h2>
+        <div class="list">${r.where.map((w) => {
+          const fee = w.fee_paise ? `stall fee ${inr(w.fee_paise)} · ₹${(w.sales_paise / w.fee_paise).toFixed(2)} of sales per ₹1` : (w.fee_month ? `stall fee counted in ${w.fee_month}` : '');
+          return `<div class="item"><span class="what"><strong>${esc(w.name)}</strong><span class="small muted">${esc([count(w.pieces, 'piece'), fee].filter(Boolean).join(' · '))}</span></span>
+            <span class="num-col"><span class="price">${inr(w.sales_paise)}</span></span></div>`;
+        }).join('')}</div></section>` : '';
+    const bills = `<section class="stack tight" aria-labelledby="st-bills"><h2 class="section-title" id="st-bills">Bills</h2>
+        <form class="scan" data-form="bills" role="search" autocomplete="off">
+          <input id="bills-q" type="search" value="${esc(st.q)}" placeholder="Bill number, tag code, name or phone" aria-label="Find a bill" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+          ${cameraButton()}</form>
+        <div id="bills-out" class="stack tight">${billsList()}</div>
+        <p class="small muted">Open a bill to fix it or cancel it.</p></section>`;
+    return `<section class="screen">
+      ${topBar('Business stats', { back: 'master', sub: esc(r.is_current ? `${r.label}, so far` : `${fmtBillDate(r.first_day)} to ${fmtBillDate(r.last_day)}`) })}
+      ${months}
+      ${glance}${profit}${stock}${oldest}${sup}${where}${bills}
+    </section>`;
+  };
+
+  async function saveCostsHere(form) {
+    const st = S.stats;
+    if (!st.data) return;
+    if (!S.online) { toast('Saving needs a connection.', true); return; }
+    st.costDraft = { staff_inr: form.staff_inr.value.trim(), rent_inr: form.rent_inr.value.trim() };
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    statsSeq++; // a refresh on its way must not draw the old costs over the saved ones
+    try {
+      st.data = await api('/team/api/reports/costs', { method: 'POST', json: { month: st.data.month, ...st.costDraft } });
+      statsSeq++;
+      st.editCosts = false;
+      st.costsError = '';
+      st.costDraft = null;
+      toast('Costs saved.');
+    } catch (e) {
+      st.costsError = e.message;
+    }
+    render();
+  }
+
+  // ── Master: one bill, to fix or cancel ────────────────────────────────
+  async function loadBill(id) {
+    const cur = S.saleFix[id] || (S.saleFix[id] = { adds: 1 });
+    cur.error = '';
+    try {
+      cur.data = await api(`/team/api/sales/${encodeURIComponent(id)}`);
+    } catch (e) {
+      if (e.status !== 403) cur.error = e.message;
+    }
+    if (route() === `bill-${id}` && !busyTyping()) render();
+  }
+
+  function billView(id) {
+    const cur = S.saleFix[id] || {};
+    const s = cur.data;
+    const back = 'stats';
+    if (!s) {
+      return `<section class="screen">${topBar('Bill', { back })}
+        ${cur.error ? alertBox('bad', 'Could not load this bill', cur.error) : '<p class="muted small">Loading…</p>'}</section>`;
+    }
+    const dr = cur.draft || {};
+    const v = (k, fallback) => (k in dr ? dr[k] : fallback);
+    const cancelled = !!s.cancelled;
+    const exchange = !!s.exchange_of;
+    const editable = !cancelled && !exchange;
+    const saving = S.ui.billBusy;
+    const sid = esc(s.id);
+
+    const lines = s.items.map((i) => {
+      const label = `<span><span class="code">${esc(i.code)}</span> ${esc(i.title)}${i.size ? ` · ${esc(sizeText(i.size))}` : ''}${i.returned ? ' <span class="small muted">brought back</span>' : ''}</span>`;
+      if (i.price_paise < 0 || i.locked || !editable) {
+        const why = i.exchanged ? `Exchanged later on bill ${i.exchanged.bill_no}, so it can't change.` : '';
+        return `<div class="item"><span class="what">${label}${why ? `<span class="small muted">${esc(why)}</span>` : ''}</span>
+          <span class="num-col"><span class="price">${inr(i.price_paise)}</span></span></div>`;
+      }
+      const pk = 'price:' + i.code;
+      const rk = 'remove:' + i.code;
+      return `<div class="bill-line" data-code="${esc(i.code)}"><span class="what">${label}</span>
+        <div class="grid-2">
+          <label class="field"><span>Price (₹)</span><input type="number" name="price" min="0" step="1" inputmode="numeric" data-k="${esc(pk)}" data-was="${rupees(i.price_paise)}" value="${esc(v(pk, rupees(i.price_paise)))}" aria-label="Price of ${esc(i.code)}, rupees"></label>
+          <label class="check"><input type="checkbox" name="remove" value="${esc(i.code)}" data-k="${esc(rk)}"${v(rk, false) ? ' checked' : ''}>Take off this bill</label>
+        </div></div>`;
+    }).join('');
+
+    const payNow = v('payment', s.payment);
+    const payOpts = (s.payments || []).map((p) => `<option value="${esc(p.id)}"${p.id === payNow ? ' selected' : ''}>${esc(p.name)}</option>`).join('')
+      + ((s.payments || []).some((p) => p.id === s.payment) ? '' : `<option value="${esc(s.payment)}"${payNow === s.payment ? ' selected' : ''}>${esc(s.payment_label)}</option>`);
+    const placeNow = String(v('location_id', s.location_id));
+    const placeOpts = (s.places || []).map((p) => `<option value="${esc(p.id)}"${String(p.id) === placeNow ? ' selected' : ''}>${esc(p.name)}</option>`).join('');
+    const adds = Array.from({ length: cur.adds || 1 }, (_, n) => `<input type="text" name="add" data-k="add:${n}" value="${esc(v('add:' + n, ''))}" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="Tag code" aria-label="Piece to add, tag code ${n + 1}">`).join('');
+    const msg = cur.msg ? `<p class="small${cur.msg.bad ? ' error' : ''}" role="status">${esc(cur.msg.text)}</p>` : '';
+
+    const form = cancelled
+      ? `<section class="stack tight" aria-label="The pieces"><h2 class="section-title">The pieces</h2><div class="list">${lines}</div></section>`
+      : `<form class="card stack" data-form="saleFix" data-id="${sid}" novalidate aria-label="Fix this bill">
+        <h2 class="section-title">The customer</h2>
+        <label class="field"><span>Name</span><input type="text" name="customer_name" data-k="customer_name" value="${esc(v('customer_name', s.customer_name || ''))}" autocomplete="off"></label>
+        <label class="field"><span>Phone number</span><input type="tel" name="customer_phone" data-k="customer_phone" value="${esc(v('customer_phone', s.phone_label || s.customer_phone || ''))}" autocomplete="off"></label>
+        ${editable ? `<div class="grid-2">
+          <label class="field"><span>How they paid</span><select name="payment" data-k="payment">${payOpts}</select></label>
+          <label class="field"><span>Where it was sold</span><select name="location_id" data-k="location_id">${placeOpts}</select></label></div>` : ''}
+        <h2 class="section-title">The pieces</h2>
+        <div class="list">${lines}</div>
+        ${editable ? `<p class="small muted">A piece you take off goes back into stock. To undo the whole sale, cancel the bill instead.</p>
+          <div class="stack tight"><span class="field-label">Add a piece</span>${adds}
+            <button class="btn btn-quiet btn-small" type="button" data-act="billMoreAdd" data-id="${sid}">Add another piece</button></div>` : ''}
+        ${msg}
+        <button class="btn btn-primary btn-block" type="submit"${S.online && !saving ? '' : ' disabled'}>${saving ? 'Saving…' : 'Save changes'}</button>
+        ${S.online ? '' : '<p class="small muted">Saving needs a connection.</p>'}
+      </form>`;
+
+    const send = cur.saved && s.customer_phone && !cancelled
+      ? `<section class="card stack tight" aria-label="Send the corrected bill"><h2 class="section-title">Send the corrected bill</h2>${sendButtons(s, 'the corrected bill')}</section>` : '';
+    const cancel = cancelled ? '' : s.can_cancel ? (cur.ask
+      ? `<div class="confirm" role="alertdialog" aria-label="Cancel this bill"><strong>Cancel bill ${esc(s.bill_no)}?</strong>
+          <p class="small">It keeps its number and is marked cancelled. Its pieces go back into stock, and it drops out of your sales.</p>
+          <div class="row"><button class="btn btn-danger btn-small" data-act="billCancel" data-id="${sid}"${S.online ? '' : ' disabled'}>Cancel this bill</button><button class="btn btn-small" data-act="billKeep" data-id="${sid}">Keep the bill</button></div></div>`
+      : `<button class="btn btn-quiet btn-block" data-act="billAsk" data-id="${sid}">Cancel this bill</button>`)
+      : (s.why_not_cancel ? `<p class="small muted">${esc(s.why_not_cancel)}</p>` : '');
+    const when = (at) => new Date(at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+    const hist = (s.history || []).length
+      ? `<details class="card" data-keep="billHist"${S.ui.billHist ? ' open' : ''}><summary class="section-title">What was changed · ${s.history.length}</summary>
+          <div class="list">${s.history.map((h) => `<div class="item"><span class="what"><span class="small muted">${esc(when(h.at))}</span>${(h.changes || []).map((c) => `<span>${esc(c)}</span>`).join('')}</span></div>`).join('')}</div></details>` : '';
+
+    return `<section class="screen">
+      ${topBar(s.bill_no, { back, sub: esc([fmtDay(s.at, { day: 'numeric', month: 'short', year: 'numeric' }), inr(s.total_paise), s.place, cancelled ? 'Cancelled' : ''].filter(Boolean).join(' · ')) })}
+      ${cancelled ? alertBox('', 'This bill is cancelled', 'Its pieces are back in stock and it no longer counts in your sales. A cancelled bill cannot be changed.') : ''}
+      ${exchange && !cancelled ? alertBox('', `Exchange for ${s.exchange_of}`, 'On an exchange bill only the name and phone number can be changed.') : ''}
+      ${s.exchanges && s.exchanges.length ? `<div class="list">${s.exchanges.map((x) => listRow({ act: 'go', to: `bill-${x.id}`, title: `Exchanged later on ${x.bill_no}` })).join('')}</div>` : ''}
+      ${form}
+      ${send}
+      ${s.bill_url ? `<a class="btn btn-block" href="${esc(s.bill_url)}" target="_blank" rel="noopener">See the customer's bill</a>` : ''}
+      ${cancel}
+      ${hist}
+    </section>`;
+  }
+
+  function billChanges(form, s) {
+    const el = form.elements;
+    const out = {};
+    const val = (n) => el[n].value.trim();
+    if (val('customer_name') !== (s.customer_name || '')) out.customer_name = val('customer_name');
+    if (val('customer_phone') !== (s.phone_label || s.customer_phone || '')) out.customer_phone = val('customer_phone');
+    if (el.payment && el.payment.value !== s.payment) out.payment = el.payment.value;
+    if (el.location_id && String(el.location_id.value) !== String(s.location_id || '')) out.location_id = el.location_id.value;
+    const remove = Array.from(form.querySelectorAll('input[name="remove"]:checked')).map((c) => c.value);
+    const prices = {};
+    form.querySelectorAll('input[name="price"]').forEach((inp) => {
+      const code = inp.closest('[data-code]').dataset.code;
+      if (inp.value.trim() !== inp.dataset.was && !remove.includes(code)) prices[code] = inp.value.trim();
+    });
+    if (Object.keys(prices).length) out.prices = prices;
+    if (remove.length) out.remove = remove;
+    const add = Array.from(form.querySelectorAll('input[name="add"]')).map((i) => i.value.trim().toUpperCase()).filter(Boolean);
+    if (add.length) out.add = add;
+    return out;
+  }
+
+  async function saveBill(form) {
+    const id = form.dataset.id;
+    const cur = S.saleFix[id];
+    if (!cur || !cur.data || S.ui.billBusy) return;
+    const changes = billChanges(form, cur.data);
+    if (!Object.keys(changes).length) { cur.msg = { text: 'Nothing was changed.' }; render(); return; }
+    if (!S.online) { toast('Saving needs a connection.', true); return; }
+    S.ui.billBusy = true;
+    cur.msg = null;
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    render();
+    try {
+      const r = await api(`/team/api/sales/${encodeURIComponent(id)}/fix`, { method: 'POST', json: changes });
+      cur.data = r;
+      cur.draft = null;
+      cur.adds = 1;
+      cur.ask = false;
+      cur.saved = !r.note;
+      cur.msg = { text: r.note || 'Saved.' };
+      S.stats.bills = null; // the list shows the new total next time
+      syncNow({ home: false }); // pieces taken off or added change the phone's stock list
+    } catch (e) {
+      cur.msg = { text: e.message, bad: true };
+    }
+    S.ui.billBusy = false;
+    render();
+  }
+
+  async function cancelBill(id) {
+    const cur = S.saleFix[id];
+    if (!cur || !cur.data) return;
+    if (!S.online) { toast('This needs a connection.', true); return; }
+    try {
+      cur.data = await api(`/team/api/sales/${encodeURIComponent(id)}/cancel`, { method: 'POST', json: {} });
+      cur.draft = null;
+      cur.saved = false;
+      cur.msg = null;
+      S.stats.bills = null;
+      toast(`Bill ${cur.data.bill_no} is cancelled. Its pieces are back in stock.`);
+      syncNow({ home: false });
+    } catch (e) {
+      cur.msg = { text: e.message, bad: true };
+    }
+    cur.ask = false;
+    render();
+    window.scrollTo(0, 0);
+  }
+
+  // ── Master: suppliers and customers ───────────────────────────────────
+  async function loadSuppliers() {
+    try {
+      const d = await api('/team/api/reports/suppliers');
+      S.sup = { data: d.suppliers, error: '' };
+    } catch (e) {
+      if (e.status !== 403) S.sup.error = e.message;
+    }
+    if (route() === 'suppliers' && !busyTyping()) render();
+  }
+
+  SCREENS.suppliers = () => {
+    const { data, error } = S.sup;
+    let body;
+    if (!data) body = error ? alertBox('bad', 'Could not load the suppliers', error) : '<p class="muted small">Loading…</p>';
+    else if (!data.length) body = '<p class="muted">No supplier bills yet. They appear here once stock comes in from a bill in Stock in.</p>';
+    else {
+      body = `<div class="list">${data.map((s) => `<button type="button" class="item item-btn" data-act="invSearch" data-q="${esc(s.name)}"><span class="what"><strong>${esc(s.name)}</strong>
+          <span class="small muted">${esc(`${count(s.bills, 'bill')} · paid ${inr(s.bought_cost_paise)}`)}</span>
+          <span class="small">${esc(`${s.sold} of ${s.bought} sold (${s.sold_pct}%) · ${s.in_stock} in stock${s.missing ? ` · ${s.missing} missing` : ''}`)}</span></span>
+        <span class="num-col"><span class="price">${inr(s.sales_paise)}</span><span class="small muted">${s.margin_pct === null ? 'no sales yet' : `margin ${Math.round(s.margin_pct)}%`}</span></span>${ICON.chevron}</button>`).join('')}</div>
+        <p class="small muted">The amount is what their pieces sold for. Margin is that, less what the pieces cost. Open a supplier to see their pieces.</p>`;
+    }
+    return `<section class="screen">${topBar('Suppliers', { back: 'master', sub: data ? esc(count(data.length, 'supplier')) : '' })}${body}</section>`;
+  };
+
+  async function loadCustomers() {
+    try {
+      const d = await api('/team/api/reports/customers');
+      S.cust = { data: d, error: '' };
+    } catch (e) {
+      if (e.status !== 403) S.cust.error = e.message;
+    }
+    if (route() === 'customers' && !busyTyping()) render();
+  }
+
+  SCREENS.customers = () => {
+    const { data, error } = S.cust;
+    let body;
+    let sub = '';
+    if (!data) body = error ? alertBox('bad', 'Could not load the customers', error) : '<p class="muted small">Loading…</p>';
+    else if (!data.customers.length) body = '<p class="muted">No customers yet. Each sale with a WhatsApp number adds one here.</p>';
+    else {
+      sub = `${count(data.total, 'customer')} with a WhatsApp number${data.no_number.bills ? ` · ${count(data.no_number.bills, 'bill')} without one` : ''}`;
+      body = `<div class="list">${data.customers.map((c) => `<div class="item"><span class="what"><strong>${c.name ? esc(c.name) : 'No name'}</strong>
+          <span class="small muted">${esc(`${c.phone} · ${count(c.bills, 'bill')} · ${count(c.pieces, 'piece')} · last ${fmtBillDate(c.last)}`)}</span>
+          <span class="row tight"><button type="button" class="btn btn-small" data-act="custBills" data-q="${esc(c.phone)}">Their bills</button>
+            <a class="btn btn-small" href="https://wa.me/${esc(c.wa)}" target="_blank" rel="noopener">WhatsApp</a></span></span>
+        <span class="num-col"><span class="price">${inr(c.spent_paise)}</span><span class="small muted">spent</span></span></div>`).join('')}</div>
+        ${data.total > data.limit ? `<p class="small muted">The ${data.limit} who spent the most.</p>` : ''}`;
+    }
+    return `<section class="screen">${topBar('Customers', { back: 'master', sub: esc(sub) })}${body}</section>`;
+  };
 
   // ── Master: exhibitions ───────────────────────────────────────────────
   SCREENS.exhibitions = () => {
@@ -1815,12 +2234,14 @@
         <div class="list">${places.map((l) => `<div class="item"><span class="what">${esc(l.name)}</span><span class="small muted">${l.kind === 'STORE' ? 'Store room' : 'Shop'}</span></div>`).join('')}</div>
         <form class="row" data-form="place"><input type="text" name="name" placeholder="e.g. Rack 4 · Sarees" class="grow" style="flex:1 1 12rem">
           <button class="btn" type="submit">Add</button></form></section>
-      <section class="card soft stack"><h2 class="section-title">On the shop laptop</h2>
-        <p class="small"><strong>www.rangoli-boutique.com/stock/dashboard</strong> shows each month's profit, sales, suppliers, exhibitions and customers. You can also change any piece or fix a sale there. It asks for the owner password too.</p></section>
+      <section class="card soft stack"><h2 class="section-title">Two addresses</h2>
+        <p class="small"><strong>www.rangoli-boutique.com/master</strong> is this Master. On the shop laptop it opens with more room, with the same sections.</p>
+        <p class="small"><strong>www.rangoli-boutique.com/team</strong> is Stock in and Sale, for everyone in the shop. It never shows Master.</p>
+        <a class="btn" href="/team">Open Stock in and Sale</a></section>
       <section class="stack tight"><h2 class="section-title">This phone</h2>
         <p class="small muted">Stock list updated ${S.since ? esc(fmtDay(S.since, { day: 'numeric', month: 'short' }) + ' ' + fmtTime(S.since)) : 'never'} · ${count(Object.keys(S.pieces).length, 'piece')} known · ${count(S.outbox.length, 'change')} waiting</p>
         <button class="btn" data-act="fullSync">Update the stock list now</button>
-        <form method="post" action="/stock/logout" data-form="logout"><button class="btn btn-quiet" type="submit">Sign out of this phone</button></form>
+        <form method="post" action="/team/logout" data-form="logout"><button class="btn btn-quiet" type="submit">Sign out of this phone</button></form>
       </section></section>`;
   };
 
@@ -1860,6 +2281,7 @@
     if (screen === 'sale') return addToSale(code);
     if (screen === 'scan' && S.scan) return scanForShow(code);
     if (screen === 'tags') return addTag(code);
+    if (screen === 'stats') { S.stats.q = code; loadBills(); render(); return code; }
     if (screen === 'record' && !S.bill && !S.ui.reading) { const r = addTag(code); go('tags'); return r; }
     const p = S.pieces[code];
     if (!p) return fail(`${code} is not in the stock list.`);
@@ -2178,7 +2600,7 @@
       el.textContent = 'Saving…';
       let saved;
       try {
-        saved = await api('/stock/api/bills', { method: 'POST', json: bill });
+        saved = await api('/team/api/bills', { method: 'POST', json: bill });
       } catch (e) {
         toast(e.message, true);
         const button = document.getElementById('save-bill') || el; // the screen may have been redrawn
@@ -2258,7 +2680,7 @@
       const id = parseInt(d.id, 10);
       try {
         await flush();
-        S.exDetail[id] = await api(`/stock/api/exhibitions/${id}/close`, { method: 'POST', json: {} });
+        S.exDetail[id] = await api(`/team/api/exhibitions/${id}/close`, { method: 'POST', json: {} });
         S.ui.confirmClose = null;
         await syncNow({ home: true });
       } catch (e) { toast(e.message, true); }
@@ -2268,7 +2690,21 @@
     pieceAsk: (d) => { const cur = S.piece[d.code]; if (cur) { cur.ask = true; render(); } },
     pieceKeep: (d) => { const cur = S.piece[d.code]; if (cur) { cur.ask = false; render(); } },
     pieceRemove: (d) => { removePieceHere(d.code); },
-    invMissing: () => { S.inv.status = 'MISSING'; S.inv.q = ''; S.inv.data = null; go('inventory'); },
+    invMissing: () => { S.inv.status = 'MISSING'; S.inv.q = ''; S.inv.place = ''; S.inv.data = null; go('inventory'); },
+    invSearch: (d) => { S.inv.status = ''; S.inv.q = d.q; S.inv.place = ''; S.inv.data = null; go('inventory'); },
+    custBills: (d) => { S.stats.q = d.q; S.stats.bills = null; S.ui.toBills = true; go('stats'); },
+    statsCosts: (d) => { S.stats.editCosts = d.on === '1'; S.stats.costsError = ''; S.stats.costDraft = null; render(); },
+    billMoreAdd: (d) => {
+      const cur = S.saleFix[d.id];
+      if (!cur) return;
+      cur.adds = (cur.adds || 1) + 1;
+      render();
+      const inputs = document.querySelectorAll('input[name="add"]');
+      if (inputs.length) inputs[inputs.length - 1].focus();
+    },
+    billAsk: (d) => { const cur = S.saleFix[d.id]; if (cur) { cur.ask = true; render(); } },
+    billKeep: (d) => { const cur = S.saleFix[d.id]; if (cur) { cur.ask = false; render(); } },
+    billCancel: (d) => cancelBill(d.id),
   };
 
   // Forms
@@ -2282,6 +2718,9 @@
       if (again) again.focus();
     },
     inv: () => { clearTimeout(invTimer); loadInventory(); },
+    bills: () => { clearTimeout(billsTimer); loadBills(); },
+    costs: (form) => { saveCostsHere(form); },
+    saleFix: (form) => { saveBill(form); },
     piece: (form) => { savePiece(form); },
     unlock: async (form) => {
       const input = form.querySelector('input[name="password"]');
@@ -2289,7 +2728,7 @@
       button.disabled = true;
       button.textContent = 'Checking…';
       try {
-        const info = await api('/stock/api/owner/unlock', { method: 'POST', json: { password: input.value } });
+        const info = await api('/team/api/owner/unlock', { method: 'POST', json: { password: input.value } });
         input.value = '';
         S.ui.ownerError = '';
         setOwner(info);
@@ -2306,7 +2745,7 @@
     newEx: async (form) => {
       const data = Object.fromEntries(new FormData(form));
       try {
-        const ex = await api('/stock/api/exhibitions', { method: 'POST', json: data });
+        const ex = await api('/team/api/exhibitions', { method: 'POST', json: data });
         S.ui.newEx = false;
         S.exDetail[ex.id] = ex;
         await syncNow({ home: false });
@@ -2317,13 +2756,13 @@
       // No gstin field on the phone: the server only changes the keys it is
       // sent, so the shop's GSTIN stays as it is.
       try {
-        S.shop = await api('/stock/api/shop', { method: 'POST', json: Object.fromEntries(new FormData(form)) });
+        S.shop = await api('/team/api/shop', { method: 'POST', json: Object.fromEntries(new FormData(form)) });
         save('shop'); toast('Shop details saved.'); render();
       } catch (e) { toast(e.message, true); }
     },
     place: async (form) => {
       try {
-        await api('/stock/api/locations', { method: 'POST', json: Object.fromEntries(new FormData(form)) });
+        await api('/team/api/locations', { method: 'POST', json: Object.fromEntries(new FormData(form)) });
         await syncNow({ home: false });
         form.reset();
         render();
@@ -2409,10 +2848,21 @@
       if (cur) (cur.draft || (cur.draft = {}))[el.name] = el.value;
       return;
     }
+    if (el.form && el.form.dataset.form === 'saleFix' && el.dataset.k) {
+      const cur = S.saleFix[el.form.dataset.id];
+      if (cur) (cur.draft || (cur.draft = {}))[el.dataset.k] = el.type === 'checkbox' ? el.checked : el.value;
+      return;
+    }
     if (el.id === 'inv-q') {
       S.inv.q = el.value;
       clearTimeout(invTimer);
       invTimer = setTimeout(loadInventory, 250);
+      return;
+    }
+    if (el.id === 'bills-q') {
+      S.stats.q = el.value;
+      clearTimeout(billsTimer);
+      billsTimer = setTimeout(loadBills, 250);
       return;
     }
     if (el.dataset && el.dataset.bind && el.tagName !== 'SELECT') {
@@ -2422,6 +2872,20 @@
   });
   document.addEventListener('change', (e) => {
     const el = e.target;
+    if (el.id === 'stats-month') {
+      S.stats.month = el.value;
+      S.stats.editCosts = false;
+      el.blur();
+      render();
+      loadStats();
+      return;
+    }
+    if (el.id === 'inv-place') {
+      S.inv.place = el.value;
+      el.blur();
+      loadInventory();
+      return;
+    }
     if (el.dataset && el.dataset.printer) {
       const key = el.dataset.printer;
       if (el.type === 'checkbox') RP.settings[key] = el.checked;
@@ -2475,7 +2939,7 @@
       html = lockScreen();
     } else {
       const m = /^exhibition-(\d+)$/.exec(name);
-      html = m ? exhibitionView(parseInt(m[1], 10)) : name.startsWith('piece-') ? pieceView(name.slice(6)) : SCREENS[name]();
+      html = m ? exhibitionView(parseInt(m[1], 10)) : name.startsWith('piece-') ? pieceView(name.slice(6)) : name.startsWith('bill-') ? billView(name.slice(5)) : SCREENS[name]();
     }
     const changed = name !== lastRoute;
     const focused = document.activeElement && document.activeElement.id;
@@ -2484,6 +2948,10 @@
       ? { value: document.activeElement.value, start: document.activeElement.selectionStart, end: document.activeElement.selectionEnd } : null;
     $app.innerHTML = html;
     if (changed) { window.scrollTo(0, 0); lastRoute = name; }
+    if (S.ui.toBills && name === 'stats') {
+      const bills = document.getElementById('st-bills');
+      if (bills) { bills.scrollIntoView(); S.ui.toBills = false; }
+    }
     const tag = document.getElementById('tag-canvas');
     if (tag && S.pieces[tag.dataset.code] && RP.draw) {
       try { RP.draw(labelFor(S.pieces[tag.dataset.code]), tag); } catch (e) { /* preview only */ }
@@ -2498,8 +2966,8 @@
       scan.value = typed.value;
       try { scan.setSelectionRange(typed.start, typed.end); } catch (e) { /* caret only */ }
     }
-    if (focused === 'inv-q') {
-      const q = document.getElementById('inv-q');
+    if (focused === 'inv-q' || focused === 'bills-q') {
+      const q = document.getElementById(focused);
       if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
     }
   }
@@ -2509,32 +2977,42 @@
     const m = /^exhibition-(\d+)$/.exec(name);
     if (m) {
       const id = parseInt(m[1], 10);
-      flush().then(() => api(`/stock/api/exhibitions/${id}`)).then((d) => { S.exDetail[id] = d; if (!busyTyping()) render(); }).catch(() => {});
+      flush().then(() => api(`/team/api/exhibitions/${id}`)).then((d) => { S.exDetail[id] = d; if (!busyTyping()) render(); }).catch(() => {});
     } else if (name === 'exhibitions') {
-      api('/stock/api/exhibitions').then((d) => { S.exList = d.exhibitions; if (!busyTyping()) render(); }).catch(() => {});
+      api('/team/api/exhibitions').then((d) => { S.exList = d.exhibitions; if (!busyTyping()) render(); }).catch(() => {});
     } else if (name === 'settings') {
-      api('/stock/api/shop').then((d) => { S.shop = d; save('shop'); render(); }).catch(() => {});
+      api('/team/api/shop').then((d) => { S.shop = d; save('shop'); render(); }).catch(() => {});
     } else if (name === 'inventory') {
       loadInventory();
     } else if (name.startsWith('piece-')) {
       const cur = S.piece[name.slice(6)];
       if (cur) { cur.draft = null; cur.msg = null; cur.ask = false; }
       loadPiece(name.slice(6));
+    } else if (name === 'stats') {
+      loadStats(!!S.stats.data);
+      loadBills();
+    } else if (name.startsWith('bill-')) {
+      const cur = S.saleFix[name.slice(5)];
+      if (cur) { cur.draft = null; cur.msg = null; cur.ask = false; cur.saved = false; cur.adds = 1; }
+      loadBill(name.slice(5));
+    } else if (name === 'suppliers') {
+      loadSuppliers();
+    } else if (name === 'customers') {
+      loadCustomers();
     } else if (name === 'master') {
       syncNow({ home: false });
-      api('/stock/api/master').then((d) => { S.master = d; if (route() === 'master' && !busyTyping()) render(); }).catch(() => {});
+      api('/team/api/master').then((d) => { S.master = d; if (route() === 'master' && !busyTyping()) render(); }).catch(() => {});
     }
   }
 
   function onRoute() {
+    const away = otherApp();
+    if (away) { location.href = away; return; }
     const raw = (location.hash || '').slice(1);
     const name = route();
     if (raw !== name) history.replaceState(null, '', '#' + name);
     const view = viewOf(name);
-    if (view !== 'master') {
-      store.set('lastView', view);
-      if (S.owner && S.owner.unlocked) lockOwner(true); // leaving Master locks it
-    }
+    if (view !== 'master') store.set('lastView', view);
     S.ui.confirmClose = null;
     render();
     if (!S.online) return;
@@ -2558,23 +3036,27 @@
   setInterval(checkIdle, 15000);
   setInterval(() => { if (document.visibilityState === 'visible') syncNow({ home: true }); }, 30000);
 
+  const away = laptopDashboard() || otherApp();
+  if (away) { location.replace(away); return; }
+
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/stock/sw.js', { scope: '/stock' }).catch(() => {});
+    navigator.serviceWorker.register(BASE + '/sw.js', { scope: BASE }).catch(() => {});
+    // The app used to live at /stock: drop that old offline copy.
+    navigator.serviceWorker.getRegistrations().then((regs) => regs.forEach((r) => {
+      if (/\/stock\/?$/.test(new URL(r.scope).pathname)) r.unregister();
+    })).catch(() => {});
   }
 
   checkIdle();
   onRoute();
-  if (!S.shop) api('/stock/api/shop').then((d) => { S.shop = d; save('shop'); }).catch(() => {});
+  if (!S.shop) api('/team/api/shop').then((d) => { S.shop = d; save('shop'); }).catch(() => {});
   // Ask the server whether Master is unlocked here (say, after the dashboard).
-  api('/stock/api/owner').then((info) => {
+  // Team never unlocks it, and doesn't lock it either: the owner may have
+  // Master open in another tab.
+  api('/team/api/owner').then((info) => {
     const was = ownerOpen();
-    if (viewOf(route()) === 'master') {
-      setOwner(info);
-    } else {
-      setOwner({ setup: info.setup, unlocked: false });
-      if (info.unlocked) api('/stock/api/owner/lock', { method: 'POST', json: {} }).catch(() => {});
-    }
-    if (ownerOpen() !== was && viewOf(route()) === 'master') { render(); loadMasterData(route()); }
+    setOwner(APP === 'master' ? info : { setup: info.setup, unlocked: false });
+    if (ownerOpen() !== was && APP === 'master') { render(); loadMasterData(route()); }
   }).catch(() => {});
   syncNow({ full: true, home: true });
 })();

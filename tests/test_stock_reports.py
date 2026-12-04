@@ -188,32 +188,38 @@ def test_csv_files(ctx):
 
 def test_dashboard_over_http(app):
     client = app.test_client()
-    assert client.get("/stock/dashboard").status_code == 302
-    assert client.get("/stock/api/reports/month").status_code == 401
-    assert client.get("/stock/reports/sales-2026-10.csv").status_code == 302
-    assert client.post("/stock/login", data={"password": PASSWORD}).status_code == 302
+    assert client.get("/master/dashboard").status_code == 302
+    assert client.get("/team/api/reports/month").status_code == 401
+    assert client.get("/master/reports/sales-2026-10.csv").status_code == 302
+    assert client.post("/team/login", data={"password": PASSWORD}).status_code == 302
     # The shop password alone doesn't open the owner's figures.
-    assert client.get("/stock/dashboard").headers["Location"].startswith("/stock/unlock")
-    assert client.get("/stock/api/reports/month").status_code == 403
-    assert client.get("/stock/reports/sales-2026-10.csv").status_code == 302
-    assert client.post("/stock/unlock", data={"password": PASSWORD, "next": "/stock/dashboard"}).status_code == 401
-    unlocked = client.post("/stock/unlock", data={"password": OWNER, "next": "/stock/dashboard"})
-    assert unlocked.status_code == 302 and unlocked.headers["Location"] == "/stock/dashboard"
+    assert client.get("/master/dashboard").headers["Location"].startswith("/master/unlock")
+    assert client.get("/team/api/reports/month").status_code == 403
+    assert client.get("/master/reports/sales-2026-10.csv").status_code == 302
+    assert client.post("/master/unlock", data={"password": PASSWORD, "next": "/master/dashboard"}).status_code == 401
+    unlocked = client.post("/master/unlock", data={"password": OWNER, "next": "/master/dashboard"})
+    assert unlocked.status_code == 302 and unlocked.headers["Location"] == "/master/dashboard"
 
-    page = client.get("/stock/dashboard")
+    page = client.get("/master/dashboard")
     assert page.status_code == 200 and "dashboard.js" in page.text
-    month = client.get("/stock/api/reports/month?month=2026-10")
+    # The laptop has the phone Master's six sections, in the same order.
+    sections = ["Inventory", "Suppliers", "Customers", "Exhibitions", "Business stats", "Settings"]
+    at = [page.text.index(f'">{name}</a>') for name in sections]
+    assert at == sorted(at)
+    places = client.get("/team/api/locations")
+    assert places.status_code == 200 and places.json["locations"]
+    month = client.get("/team/api/reports/month?month=2026-10")
     assert month.status_code == 200 and month.json["pieces_sold"] == 3
-    assert client.get("/stock/api/reports/month?month=nope").status_code == 400
-    assert client.post("/stock/api/reports/costs", json={"month": "2026-10"}).status_code == 400  # no app header
-    saved = client.post("/stock/api/reports/costs", json={"month": "2026-09", "staff_inr": "100"}, headers={"X-Stock-App": "1"})
+    assert client.get("/team/api/reports/month?month=nope").status_code == 400
+    assert client.post("/team/api/reports/costs", json={"month": "2026-10"}).status_code == 400  # no app header
+    saved = client.post("/team/api/reports/costs", json={"month": "2026-09", "staff_inr": "100"}, headers={"X-Stock-App": "1"})
     assert saved.status_code == 200 and saved.json["costs"]["staff"] == 10_000
     for path in ("pieces?status=SOLD", "suppliers", "exhibitions", "customers"):
-        assert client.get(f"/stock/api/reports/{path}").status_code == 200, path
+        assert client.get(f"/team/api/reports/{path}").status_code == 200, path
 
-    sheet = client.get("/stock/reports/sales-2026-10.csv")
+    sheet = client.get("/master/reports/sales-2026-10.csv")
     assert sheet.status_code == 200 and sheet.mimetype == "text/csv"
     assert 'filename="rangoli-sales-2026-10.csv"' in sheet.headers["Content-Disposition"]
-    assert client.get("/stock/reports/purchases-2026-10.csv").status_code == 200
-    assert client.get("/stock/reports/secrets-2026-10.csv").status_code == 404
-    assert client.get("/stock/reports/sales-2026-13.csv").status_code == 404
+    assert client.get("/master/reports/purchases-2026-10.csv").status_code == 200
+    assert client.get("/master/reports/secrets-2026-10.csv").status_code == 404
+    assert client.get("/master/reports/sales-2026-13.csv").status_code == 404

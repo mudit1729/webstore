@@ -59,11 +59,11 @@ def fresh_limits(monkeypatch):
 
 
 def login(client):
-    assert client.post("/stock/login", data={"password": PASSWORD}).status_code == 302
+    assert client.post("/team/login", data={"password": PASSWORD}).status_code == 302
 
 
 def unlock(client):
-    response = client.post("/stock/api/owner/unlock", json={"password": OWNER}, headers=HEADERS)
+    response = client.post("/team/api/owner/unlock", json={"password": OWNER}, headers=HEADERS)
     assert response.status_code == 200, response.json
 
 
@@ -92,7 +92,7 @@ def _read_bill(client, app, monkeypatch, text):
     monkeypatch.setitem(app.config, "GEMINI_API_KEY", "test-key")
     _fake_gemini(monkeypatch, text)
     return client.post(
-        "/stock/api/bills/read", data={"photo": (io.BytesIO(_jpeg()), "bill.jpg")},
+        "/team/api/bills/read", data={"photo": (io.BytesIO(_jpeg()), "bill.jpg")},
         headers=HEADERS, content_type="multipart/form-data",
     )
 
@@ -102,14 +102,14 @@ def test_second_lock_with_the_old_cookie_is_not_a_500(client):
     login(client)
     unlock(client)
     old_cookie = client.get_cookie("session")
-    assert client.post("/stock/api/owner/lock", headers=HEADERS).status_code == 200
+    assert client.post("/team/api/owner/lock", headers=HEADERS).status_code == 200
 
     client.set_cookie("session", old_cookie.value)
-    assert client.post("/stock/api/owner/lock", headers=HEADERS).status_code == 200
+    assert client.post("/team/api/owner/lock", headers=HEADERS).status_code == 200
     client.set_cookie("session", old_cookie.value)
-    assert client.post("/stock/logout").status_code == 302
+    assert client.post("/team/logout").status_code == 302
     client.set_cookie("session", old_cookie.value)
-    assert client.get("/stock/api/master", headers=HEADERS).status_code == 403
+    assert client.get("/team/api/master", headers=HEADERS).status_code == 403
 
 
 # 2. malformed Gemini answers
@@ -173,16 +173,16 @@ def test_default_gst_switches_above_2500_before_gst():
 # 5. a list as an op kind
 def test_ops_batch_with_a_list_kind_is_not_a_500(client):
     login(client)
-    response = client.post("/stock/api/ops", json={"ops": [{"ref": "aaaaaaaaaaaa", "kind": ["x"]}]}, headers=HEADERS)
+    response = client.post("/team/api/ops", json={"ops": [{"ref": "aaaaaaaaaaaa", "kind": ["x"]}]}, headers=HEADERS)
     assert response.status_code == 200
     assert response.json["results"][0]["ok"] is False
 
 
 # 6. ids too big for the database
 @pytest.mark.parametrize("method,url", [
-    ("post", "/stock/api/print-jobs/99999999999999999999/done"),
-    ("get", "/stock/api/exhibitions/99999999999999999999"),
-    ("post", "/stock/api/exhibitions/99999999999999999999/close"),
+    ("post", "/team/api/print-jobs/99999999999999999999/done"),
+    ("get", "/team/api/exhibitions/99999999999999999999"),
+    ("post", "/team/api/exhibitions/99999999999999999999/close"),
 ])
 def test_huge_ids_are_not_a_500(client, method, url):
     login(client)
@@ -195,7 +195,7 @@ def test_huge_ids_are_not_a_500(client, method, url):
 
 # 7. sign-in limits
 def _shop_try(client, password, addr):
-    return client.post("/stock/login", data={"password": password}, environ_overrides={"REMOTE_ADDR": addr})
+    return client.post("/team/login", data={"password": password}, environ_overrides={"REMOTE_ADDR": addr})
 
 
 def test_per_address_limit_still_works(client, fresh_limits):
@@ -222,6 +222,6 @@ def test_total_survives_the_memory_clear_and_owner_is_separate(client, fresh_lim
     views._record_failure("10.2.1.1")  # triggers the 5,000-entry clear
     assert views._locked("10.3.0.1")
     # the owner unlock has its own total
-    response = client.post("/stock/api/owner/unlock", json={"password": OWNER}, headers=HEADERS,
+    response = client.post("/team/api/owner/unlock", json={"password": OWNER}, headers=HEADERS,
                            environ_overrides={"REMOTE_ADDR": "10.3.0.2"})
     assert response.status_code == 200

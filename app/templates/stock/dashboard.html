@@ -2,7 +2,7 @@
 <html lang="en-IN" data-version="{{ version }}">
 <head>
 {% include "stock/_head.html" %}
-<title>Dashboard · Rangoli Stock</title>
+<title>Rangoli Master</title>
 <style>
 /* Editors for pieces and bills (this page only; the phone app does not use them). */
 .editor { max-width: 60rem; }
@@ -45,14 +45,14 @@ tr[data-open]:hover td { background: var(--hover); }
 <header class="dash-bar">
   <div class="dash-bar-in">
     <div class="dash-nav-wrap">
-      <span class="brand">Rangoli Stock</span>
+      <span class="brand">Rangoli Master</span>
       <nav aria-label="Sections" class="dash-nav" id="nav">
-        <a href="#overview" data-view="overview">Overview</a>
-        <a href="#pieces" data-view="pieces">Pieces</a>
-        <a href="#sales" data-view="sales">Sales</a>
+        <a href="#inventory" data-view="inventory">Inventory</a>
         <a href="#suppliers" data-view="suppliers">Suppliers</a>
-        <a href="#exhibitions" data-view="exhibitions">Exhibitions</a>
         <a href="#customers" data-view="customers">Customers</a>
+        <a href="#exhibitions" data-view="exhibitions">Exhibitions</a>
+        <a href="#stats" data-view="stats">Business stats</a>
+        <a href="#settings" data-view="settings">Settings</a>
       </nav>
     </div>
     <div class="row">

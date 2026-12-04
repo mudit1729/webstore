@@ -1,9 +1,16 @@
-/* Rangoli Stock owner's dashboard: runs on the shop laptop. A month's profit,
- * where the sales came from, suppliers, slow stock and customers,
- * all read from the same database as the phone app. Pieces and bills can be
- * opened and corrected here. */
+/* Rangoli Master on the laptop (/master/dashboard). The same six sections as
+ * Master on the phone, in the same order, with more room: Inventory,
+ * Suppliers, Customers, Exhibitions, Business stats (with the bills) and
+ * Settings. The address after # matches the phone's, so a link opens the same
+ * thing on either. A narrow screen gets the phone's Master instead. */
 (() => {
   'use strict';
+
+  // A phone gets the phone's Master, at the same place.
+  if (matchMedia('(max-width: 700px)').matches && !/[?&]wide\b/.test(location.search)) {
+    location.replace('/master' + location.hash);
+    return;
+  }
 
   const view = document.getElementById('view');
   const nav = document.getElementById('nav');
@@ -47,11 +54,11 @@
       cache: 'no-store',
     });
     if (res.status === 401) {
-      location.href = '/stock/login?next=' + encodeURIComponent('/stock/dashboard' + location.hash);
+      location.href = '/team/login?next=' + encodeURIComponent('/master/dashboard' + location.hash);
       throw new Error('Signed out');
     }
     if (res.status === 403) {
-      location.href = '/stock/unlock?next=/stock/dashboard';
+      location.href = '/master/unlock?next=' + encodeURIComponent('/master/dashboard' + location.hash);
       throw new Error('Master is locked');
     }
     const data = await res.json().catch(() => ({}));
@@ -75,15 +82,17 @@
 
   async function loadOverview(quiet) {
     const seq = ++overviewSeq;
-    if (!quiet) view.innerHTML = '<p class="boot">Loading…</p>';
+    const top = document.getElementById('stats-top');
+    if (!quiet && top) top.innerHTML = '<p class="boot">Loading…</p>';
     try {
-      const fresh = await api('/stock/api/reports/month' + (month ? '?month=' + encodeURIComponent(month) : ''), null, quiet);
+      const fresh = await api('/team/api/reports/month' + (month ? '?month=' + encodeURIComponent(month) : ''), null, quiet);
       if (seq !== overviewSeq) return;
       report = fresh;
       month = report.month;
-      if (current === 'overview') drawOverview();
+      if (current === 'stats' && !sale) drawOverview();
     } catch (err) {
-      if (seq === overviewSeq && !quiet && current === 'overview') view.innerHTML = problem(err.message, 'reloadOverview');
+      const box = document.getElementById('stats-top');
+      if (seq === overviewSeq && !quiet && box) box.innerHTML = problem(err.message, 'reloadOverview');
     }
   }
 
@@ -91,7 +100,26 @@
     monthSel.innerHTML = r.months.map((m) => `<option value="${esc(m.key)}"${m.key === r.month ? ' selected' : ''}>${esc(m.label)}</option>`).join('');
   }
 
+  let toBills = false; // Customers asked to see someone's bills
+
+  function showStats() {
+    sale = null;
+    view.innerHTML = `<div id="stats-top"><p class="boot">Loading…</p></div>
+      <section class="stack" aria-labelledby="bills-h">
+        <div class="dash-title"><h2 id="bills-h" class="panel-title">Bills</h2><span class="small muted" id="sales-sum"></span></div>
+        <form class="filters" data-form="sales" role="search">
+          <label class="field grow"><span>Find a bill</span><input type="search" name="q" placeholder="Bill number, tag code, name or phone" value="${esc(salesQ)}" autocomplete="off"></label>
+        </form>
+        <div id="sales-out"><p class="boot">Loading…</p></div>
+      </section>`;
+    loadSales();
+    if (report) { drawOverview(); loadOverview(true); } else loadOverview();
+    if (toBills) { toBills = false; document.getElementById('bills-h').scrollIntoView(); }
+  }
+
   function drawOverview() {
+    const top = document.getElementById('stats-top');
+    if (!top) return;
     const r = report;
     fillMonths(r);
     const short = r.label.split(' ')[0];
@@ -137,11 +165,11 @@
         ${row('Rent, electricity, other', costValue(r.costs.rent))}
         ${row('Profit', inr(r.profit_paise), ' total')}
       </dl>${costsForm}
-      <div class="row"><a class="btn btn-small" href="/stock/reports/sales-${esc(r.month)}.csv" download>Sales for the accountant (CSV)</a>
-        <a class="btn btn-small" href="/stock/reports/purchases-${esc(r.month)}.csv" download>Purchase bills (CSV)</a></div>`);
+      <div class="row"><a class="btn btn-small" href="/master/reports/sales-${esc(r.month)}.csv" download>Sales for the accountant (CSV)</a>
+        <a class="btn btn-small" href="/master/reports/purchases-${esc(r.month)}.csv" download>Purchase bills (CSV)</a></div>`);
 
     const oldest = r.oldest.length
-      ? `<div class="rows">${r.oldest.map((p) => `<div class="spread"><span class="what"><span><b class="code">${esc(p.code)}</b> ${esc(p.title)}${p.size ? ` · ${esc(p.size)}` : ''}</span>
+      ? `<div class="rows">${r.oldest.map((p) => `<div class="spread"><span class="what"><span><button type="button" class="linkbtn code" data-act="openPiece" data-code="${esc(p.code)}" aria-label="Open ${esc(p.code)}">${esc(p.code)}</button> ${esc(p.title)}${p.size ? ` · ${esc(p.size)}` : ''}</span>
           <span class="small muted">${p.supplier ? esc(p.supplier) + ' · ' : ''}cost ${inr(p.cost_paise)}</span></span><span class="price">${count(p.days, 'day')}</span></div>`).join('')}</div>
         ${note('Take these to the next exhibition or mark them down.')}`
       : note('Nothing in stock yet.');
@@ -166,7 +194,7 @@
         <tbody>${whereRows}<tr class="tot"><td>Total</td><td class="r">${num(r.pieces_sold)}</td><td class="r">${inr(r.sales_paise)}</td><td class="r">${inr(totalFees)}</td><td></td></tr></tbody></table></div>
       ${note("Each exhibition is its own place in the app, so its sales are counted on their own. A show's stall fee counts in the month it starts.")}`, ' wide');
 
-    view.innerHTML = `
+    top.innerHTML = `
       <div class="dash-title"><h1>${esc(r.label)}</h1>
         <span class="small muted">${esc(placesText)} · ${r.is_current ? `so far this month, updated ${esc(clock())}` : `${esc(day(r.first_day))} to ${esc(day(r.last_day))}`}</span></div>
       ${empty ? '<div class="alert"><span class="bar"></span><span class="what"><strong>Nothing recorded yet</strong><span class="small">Sales, stock and supplier bills from the phone app appear here as soon as they are saved.</span></span></div>' : ''}
@@ -186,7 +214,7 @@
     errorEl.hidden = true;
     overviewSeq++; // a refresh already on its way must not draw the old costs over the saved ones
     try {
-      report = await api('/stock/api/reports/costs', {
+      report = await api('/team/api/reports/costs', {
         month: report.month,
         staff_inr: form.staff_inr.value.trim(),
         rent_inr: form.rent_inr.value.trim(),
@@ -208,7 +236,7 @@
   let piecesSeq = 0;
 
   function showPieces() {
-    view.innerHTML = `<div class="dash-title"><h1>Pieces</h1><span class="small muted" id="pieces-sum"></span></div>
+    view.innerHTML = `<div class="dash-title"><h1>Inventory</h1><span class="small muted" id="pieces-sum"></span></div>
       <form class="filters" data-form="pieces" role="search">
         <label class="field grow"><span>Search</span><input type="search" name="q" placeholder="Code, name, supplier or size" value="${esc(filters.q)}" autocomplete="off"></label>
         <label class="field"><span>Status</span><select name="status">
@@ -225,8 +253,8 @@
     const out = document.getElementById('pieces-out');
     const qs = new URLSearchParams(filters).toString();
     try {
-      const data = await api('/stock/api/reports/pieces?' + qs);
-      if (seq !== piecesSeq || current !== 'pieces') return;
+      const data = await api('/team/api/reports/pieces?' + qs);
+      if (seq !== piecesSeq || current !== 'inventory' || piece) return;
       const placeSel = document.getElementById('place');
       if (placeSel && placeSel.options.length === 1) {
         placeSel.insertAdjacentHTML('beforeend', data.places.map((p) => `<option value="${p.id}"${String(p.id) === filters.place ? ' selected' : ''}>${esc(p.name)}${p.active ? '' : ' (closed)'}</option>`).join(''));
@@ -263,17 +291,23 @@
     el.className = 'msg small' + (text ? (bad ? ' bad' : ' ok') : '');
   };
 
-  async function openPiece(code) {
+  // Opening a piece changes the address, so Back and a shared link both work.
+  function openPiece(code) {
+    if (location.hash === '#piece-' + code) loadPiece(code);
+    else location.hash = '#piece-' + code;
+  }
+
+  async function loadPiece(code) {
     const seq = ++pieceSeq;
     view.innerHTML = '<p class="boot">Loading…</p>';
     try {
-      const d = await api('/stock/api/pieces/' + encodeURIComponent(code));
-      if (seq !== pieceSeq || current !== 'pieces') return;
+      const d = await api('/team/api/pieces/' + encodeURIComponent(code));
+      if (seq !== pieceSeq || current !== 'inventory') return;
       piece = d; pieceMsg = null; pieceAsk = false;
       drawPiece();
       window.scrollTo(0, 0);
     } catch (err) {
-      if (seq === pieceSeq && current === 'pieces') view.innerHTML = `<button class="btn btn-small back" type="button" data-act="closePiece">Back to the pieces</button>${problem(err.message, 'closePiece')}`;
+      if (seq === pieceSeq && current === 'inventory') view.innerHTML = `<button class="btn btn-small back" type="button" data-act="closePiece">Back to Inventory</button>${problem(err.message, 'closePiece')}`;
     }
   }
 
@@ -324,7 +358,7 @@
       </form>`);
 
     view.innerHTML = `<div class="editor stack">
-      <button class="btn btn-small back" type="button" data-act="closePiece">Back to the pieces</button>
+      <button class="btn btn-small back" type="button" data-act="closePiece">Back to Inventory</button>
       <div class="dash-title"><h1>${esc(d.code)}</h1><span class="small muted">${esc(d.title)}${d.size ? ` · ${esc(d.size)}` : ''} · ${esc(d.status_label)}</span></div>
       ${panel('pc-edit', 'Change this piece', `<form class="stack" data-form="piece" novalidate>
         <div class="editor-grid">
@@ -374,7 +408,7 @@
     if (button) button.disabled = true;
     flash(msgId, '');
     try {
-      const r = await api('/stock/api/pieces/' + encodeURIComponent(piece.code), body);
+      const r = await api('/team/api/pieces/' + encodeURIComponent(piece.code), body);
       const nothing = r.note;
       piece = r;
       pieceMsg = { text: nothing || 'Saved', bad: false };
@@ -394,9 +428,9 @@
 
   async function removePiece() {
     try {
-      await api('/stock/api/pieces/' + encodeURIComponent(piece.code) + '/remove', {});
+      await api('/team/api/pieces/' + encodeURIComponent(piece.code) + '/remove', {});
       piece = null;
-      showPieces();
+      location.hash = '#inventory';
     } catch (err) {
       pieceAsk = false; pieceMsg = { text: err.message, bad: true };
       drawPiece();
@@ -406,7 +440,7 @@
   async function setWebsite(on) {
     flash('pc-web-msg', '');
     try {
-      const r = await api('/stock/api/products/' + encodeURIComponent(piece.dress_id) + '/website', { on });
+      const r = await api('/team/api/products/' + encodeURIComponent(piece.dress_id) + '/website', { on });
       piece.website = r.website;
       pieceMsg = null;
       drawPiece();
@@ -424,8 +458,8 @@
     data.append('photo', file);
     try {
       const wasOn = piece.website && piece.website.on;
-      await api('/stock/api/products/' + encodeURIComponent(piece.dress_id) + '/photo', data);
-      const fresh = await api('/stock/api/pieces/' + encodeURIComponent(piece.code));
+      await api('/team/api/products/' + encodeURIComponent(piece.dress_id) + '/photo', data);
+      const fresh = await api('/team/api/pieces/' + encodeURIComponent(piece.code));
       piece = fresh; pieceMsg = null;
       drawPiece();
       // A design whose tag is printed goes on the website by itself once it has a photo.
@@ -440,7 +474,6 @@
   let salesQ = '';
   let salesTimer = null;
   let salesSeq = 0;
-  let pendingSale = null; // a bill another screen asked to open
   let sale = null; // the bill being fixed
   let saleMsg = null;
   let saleSaved = false; // show the "send the corrected bill" links
@@ -467,24 +500,13 @@
   const waLink = (s) => `https://wa.me/${waNumber(s.customer_phone)}?text=${encodeURIComponent(billMessage(s))}`;
   const smsLink = (s) => `sms:+${waNumber(s.customer_phone)}?&body=${encodeURIComponent(billMessage(s).replace(/\*/g, ''))}`;
 
-  function showSales() {
-    sale = null;
-    if (pendingSale) { const id = pendingSale; pendingSale = null; openSale(id); return; }
-    view.innerHTML = `<div class="dash-title"><h1>Sales</h1><span class="small muted" id="sales-sum"></span></div>
-      <form class="filters" data-form="sales" role="search">
-        <label class="field grow"><span>Search</span><input type="search" name="q" placeholder="Bill number, tag code, name or phone" value="${esc(salesQ)}" autocomplete="off"></label>
-      </form>
-      <div id="sales-out"><p class="boot">Loading…</p></div>`;
-    loadSales();
-  }
-
   async function loadSales() {
     const seq = ++salesSeq;
     const out = document.getElementById('sales-out');
     if (!out) return;
     try {
-      const data = await api('/stock/api/sales' + (salesQ.trim() ? '?q=' + encodeURIComponent(salesQ.trim()) : ''));
-      if (seq !== salesSeq || current !== 'sales' || sale) return;
+      const data = await api('/team/api/sales' + (salesQ.trim() ? '?q=' + encodeURIComponent(salesQ.trim()) : ''));
+      if (seq !== salesSeq || current !== 'stats' || sale) return;
       const sum = document.getElementById('sales-sum');
       if (sum) sum.textContent = data.sales.length >= data.limit ? `The latest ${num(data.limit)} bills` : count(data.sales.length, 'bill');
       if (!data.sales.length) { out.innerHTML = note(salesQ.trim() ? 'No bill matches.' : 'No sales yet.'); return; }
@@ -502,18 +524,22 @@
     }
   }
 
-  async function openSale(id) {
-    if (current !== 'sales') { pendingSale = id; location.hash = '#sales'; return; }
+  function openSale(id) {
+    if (location.hash === '#bill-' + id) loadSale(id);
+    else location.hash = '#bill-' + id;
+  }
+
+  async function loadSale(id) {
     const seq = ++salesSeq;
     view.innerHTML = '<p class="boot">Loading…</p>';
     try {
-      const d = await api('/stock/api/sales/' + encodeURIComponent(id));
-      if (seq !== salesSeq || current !== 'sales') return;
+      const d = await api('/team/api/sales/' + encodeURIComponent(id));
+      if (seq !== salesSeq || current !== 'stats') return;
       sale = d; saleMsg = null; saleSaved = false; saleAsk = false; addSlots = 1;
       drawSale();
       window.scrollTo(0, 0);
     } catch (err) {
-      if (seq === salesSeq && current === 'sales') view.innerHTML = `<button class="btn btn-small back" type="button" data-act="closeSale">Back to the sales</button>${problem(err.message, 'closeSale')}`;
+      if (seq === salesSeq && current === 'stats') view.innerHTML = `<button class="btn btn-small back" type="button" data-act="closeSale">Back to Business stats</button>${problem(err.message, 'closeSale')}`;
     }
   }
 
@@ -549,7 +575,7 @@
       ? historyList(s.history)
       : note('Nothing has been changed on this bill yet.');
     view.innerHTML = `<div class="editor stack">
-      <button class="btn btn-small back" type="button" data-act="closeSale">Back to the sales</button>
+      <button class="btn btn-small back" type="button" data-act="closeSale">Back to Business stats</button>
       <div class="dash-title"><h1>${esc(s.bill_no)}${cancelled ? ' <span class="tag-cancelled">Cancelled</span>' : ''}</h1>
         <span class="small muted">${esc(istDay(s.at))} · ${inr(s.total_paise)} · <a href="${esc(s.bill_url)}" target="_blank" rel="noopener">See the customer's bill</a></span></div>
       ${cancelled ? '<div class="alert"><span class="bar"></span><span class="what"><strong>This bill is cancelled</strong><span class="small">Its pieces are back in stock and it no longer counts in your sales. A cancelled bill cannot be changed.</span></span></div>' : ''}
@@ -604,7 +630,7 @@
     button.disabled = true;
     flash('sl-msg', '');
     try {
-      const r = await api('/stock/api/sales/' + encodeURIComponent(sale.id) + '/fix', changes);
+      const r = await api('/team/api/sales/' + encodeURIComponent(sale.id) + '/fix', changes);
       sale = r; addSlots = 1; saleAsk = false;
       saleSaved = !r.note;
       saleMsg = { text: r.note || 'Saved', bad: false };
@@ -617,7 +643,7 @@
 
   async function cancelSale() {
     try {
-      sale = await api('/stock/api/sales/' + encodeURIComponent(sale.id) + '/cancel', {});
+      sale = await api('/team/api/sales/' + encodeURIComponent(sale.id) + '/cancel', {});
       saleMsg = null; saleSaved = false; saleAsk = false;
       drawSale();
       window.scrollTo(0, 0);
@@ -631,14 +657,14 @@
   async function showSuppliers() {
     view.innerHTML = '<p class="boot">Loading…</p>';
     try {
-      const { suppliers } = await api('/stock/api/reports/suppliers');
+      const { suppliers } = await api('/team/api/reports/suppliers');
       if (current !== 'suppliers') return;
       const body = suppliers.length ? `<div class="table-wrap panel flush"><table>
         <thead><tr><th scope="col">Supplier</th><th scope="col" class="r">Bills</th><th scope="col" class="r">Bought</th><th scope="col" class="r">Paid</th><th scope="col" class="r">Sold</th><th scope="col">Sold so far</th><th scope="col" class="r">In stock</th><th scope="col" class="r">Missing</th><th scope="col" class="r">Sales</th><th scope="col" class="r">Margin</th></tr></thead>
-        <tbody>${suppliers.map((s) => `<tr><td>${esc(s.name)}</td><td class="r">${num(s.bills)}</td><td class="r">${num(s.bought)}</td><td class="r">${inr(s.bought_cost_paise)}</td>
+        <tbody>${suppliers.map((s) => `<tr><td><button type="button" class="linkbtn" data-act="supplierPieces" data-name="${esc(s.name)}" aria-label="${esc(s.name)}'s pieces">${esc(s.name)}</button></td><td class="r">${num(s.bills)}</td><td class="r">${num(s.bought)}</td><td class="r">${inr(s.bought_cost_paise)}</td>
           <td class="r">${num(s.sold)}</td><td>${bar(s.sold_pct)}</td><td class="r">${num(s.in_stock)}</td><td class="r">${s.missing ? num(s.missing) : '—'}</td>
           <td class="r">${inr(s.sales_paise)}</td><td class="r">${s.margin_pct === null ? '—' : `${inr(s.margin_paise)} <span class="muted small">${Math.round(s.margin_pct)}%</span>`}</td></tr>`).join('')}</tbody></table></div>
-        ${note('Every bill added in the app. Margin is what the sold pieces brought in, less what they cost.')}`
+        ${note('Every bill added in the app. Margin is what the sold pieces brought in, less what they cost. Click a supplier to see their pieces.')}`
         : note('No supplier bills yet. They appear here once stock is added from a bill on the phone.');
       view.innerHTML = `<div class="dash-title"><h1>Suppliers</h1><span class="small muted">${count(suppliers.length, 'supplier')}</span></div>${body}`;
     } catch (err) {
@@ -650,19 +676,19 @@
   async function showExhibitions() {
     view.innerHTML = '<p class="boot">Loading…</p>';
     try {
-      const { exhibitions } = await api('/stock/api/reports/exhibitions');
+      const { exhibitions } = await api('/team/api/reports/exhibitions');
       if (current !== 'exhibitions') return;
       const body = exhibitions.length ? `<div class="table-wrap panel flush"><table>
         <thead><tr><th scope="col">Exhibition</th><th scope="col">Dates</th><th scope="col" class="r">Taken</th><th scope="col" class="r">Sold</th><th scope="col" class="r">Still out</th><th scope="col" class="r">Missing</th><th scope="col" class="r">Sales</th><th scope="col" class="r">Cost of pieces</th><th scope="col" class="r">Stall fee</th><th scope="col" class="r">Left after fee</th><th scope="col" class="r">Sales per ₹1 of fee</th></tr></thead>
-        <tbody>${exhibitions.map((e) => `<tr><td>${esc(e.name)} <span class="status ${e.status === 'OPEN' ? 's-in_stock' : ''}">${e.status === 'OPEN' ? 'Open' : 'Closed'}</span></td>
+        <tbody>${exhibitions.map((e) => `<tr><td><a href="/master?phone#exhibition-${esc(e.id)}">${esc(e.name)}</a> <span class="status ${e.status === 'OPEN' ? 's-in_stock' : ''}">${e.status === 'OPEN' ? 'Open' : 'Closed'}</span></td>
           <td>${esc(range(e.start, e.end))}</td><td class="r">${num(e.taken)}</td><td class="r">${num(e.sold)}</td><td class="r">${e.still_out ? num(e.still_out) : '—'}</td>
           <td class="r">${e.missing_codes.length ? `<span class="bad-text" title="${esc(e.missing_codes.join(', '))}">${num(e.missing_codes.length)}</span>` : '—'}</td>
           <td class="r">${inr(e.sales_paise)}</td><td class="r">${minus(e.cost_paise)}</td><td class="r">${minus(e.stall_fee_paise)}</td>
           <td class="r"><strong class="${e.left_paise < 0 ? 'bad-text' : ''}">${inr(e.left_paise)}</strong></td>
           <td class="r">${e.stall_fee_paise ? '₹' + (e.sales_paise / e.stall_fee_paise).toFixed(2) : '—'}</td></tr>`).join('')}</tbody></table></div>
-        ${note('Left after fee is sales less the cost of the pieces sold and the stall fee. The latest 30 shows.')}`
-        : note('No exhibitions yet. Start one from Exhibition on the phone.');
-      view.innerHTML = `<div class="dash-title"><h1>Exhibitions</h1></div>${body}`;
+        ${note('Left after fee is sales less the cost of the pieces sold and the stall fee. Open a show to pack pieces, scan them back or close it. The latest 30 shows.')}`
+        : note('No exhibitions yet.');
+      view.innerHTML = `<div class="dash-title"><h1>Exhibitions</h1><a class="btn btn-small" href="/master?phone#exhibitions">Start an exhibition</a></div>${body}`;
     } catch (err) {
       if (current === 'exhibitions') view.innerHTML = problem(err.message, 'reloadView');
     }
@@ -672,15 +698,15 @@
   async function showCustomers() {
     view.innerHTML = '<p class="boot">Loading…</p>';
     try {
-      const data = await api('/stock/api/reports/customers');
+      const data = await api('/team/api/reports/customers');
       if (current !== 'customers') return;
       const walkIn = data.no_number.bills ? ` · ${count(data.no_number.bills, 'bill')} without a number, ${inr(data.no_number.sales_paise)}` : '';
       const body = data.customers.length ? `<div class="table-wrap panel flush"><table>
         <thead><tr><th scope="col">Name</th><th scope="col">WhatsApp</th><th scope="col" class="r">Bills</th><th scope="col" class="r">Pieces</th><th scope="col" class="r">Spent</th><th scope="col">First bill</th><th scope="col">Last bill</th></tr></thead>
         <tbody>${data.customers.map((c) => `<tr><td>${c.name ? esc(c.name) : '<span class="muted">No name</span>'}</td><td><a href="https://wa.me/${esc(c.wa)}" target="_blank" rel="noopener" class="num">${esc(c.phone)}</a></td>
-          <td class="r">${num(c.bills)}</td><td class="r">${num(c.pieces)}</td><td class="r">${inr(c.spent_paise)}</td>
+          <td class="r"><button type="button" class="linkbtn" data-act="customerBills" data-phone="${esc(c.phone)}" aria-label="Bills for ${esc(c.name || c.phone)}">${num(c.bills)}</button></td><td class="r">${num(c.pieces)}</td><td class="r">${inr(c.spent_paise)}</td>
           <td>${esc(dayYear(c.first))}</td><td>${esc(dayYear(c.last))}</td></tr>`).join('')}</tbody></table></div>
-        ${data.total > data.limit ? note(`The ${num(data.limit)} who spent the most.`) : ''}`
+        ${note(`Click the number of bills to see them.${data.total > data.limit ? ` The ${num(data.limit)} who spent the most.` : ''}`)}`
         : note('No customers yet. Each sale with a WhatsApp number adds one here.');
       view.innerHTML = `<div class="dash-title"><h1>Customers</h1><span class="small muted">${count(data.total, 'customer')} with a WhatsApp number${walkIn}</span></div>${body}`;
     } catch (err) {
@@ -688,21 +714,83 @@
     }
   }
 
+  // ── settings ────────────────────────────────────────────────────────
+  async function showSettings(message) {
+    if (!message) view.innerHTML = '<p class="boot">Loading…</p>';
+    try {
+      const [shop, { locations }] = await Promise.all([api('/team/api/shop'), api('/team/api/locations')]);
+      if (current !== 'settings') return;
+      const places = locations.filter((l) => l.kind !== 'EXHIBITION');
+      view.innerHTML = `<div class="dash-title"><h1>Settings</h1></div>
+        <div class="panels two">
+          ${panel('set-bill', "On the customer's bill", `<form class="stack" data-form="shop">
+            <label class="field"><span>Shop name</span><input type="text" name="name" value="${esc(shop.name || 'Rangoli Boutique')}"></label>
+            <label class="field"><span>Address</span><input type="text" name="address" value="${esc(shop.address || '')}"></label>
+            <label class="field"><span>Phone</span><input type="tel" name="phone" value="${esc(shop.phone || '')}"></label>
+            <div class="row"><button class="btn btn-primary btn-small" type="submit">Save shop details</button><p id="shop-msg" class="msg small" role="status"></p></div></form>`)}
+          ${panel('set-racks', 'Racks and rooms', `<div class="rows">${places.map((l) => `<div class="spread"><span>${esc(l.name)}</span><span class="small muted">${l.kind === 'STORE' ? 'Store room' : 'Shop'}</span></div>`).join('')}</div>
+            <form class="row" data-form="place" style="align-items:flex-end"><label class="field grow"><span>New rack or room</span><input type="text" name="name" placeholder="e.g. Rack 4 · Sarees" required></label>
+              <button class="btn btn-small" type="submit">Add</button></form>
+            <p id="place-msg" class="msg small${message ? ' ok' : ''}" role="status">${esc(message || '')}</p>`)}
+        </div>
+        <div class="panels two">
+          ${panel('set-apps', 'Two addresses', `<p class="small"><strong>www.rangoli-boutique.com/master</strong> is Master: this page on a laptop, the six tiles on a phone. Both ask for the owner password.</p>
+            <p class="small"><strong>www.rangoli-boutique.com/team</strong> is Stock in and Sale, for everyone in the shop. It never shows Master.</p>
+            <div class="row"><a class="btn btn-small" href="/team">Open Stock in and Sale</a></div>`)}
+          ${panel('set-out', 'This laptop', `<form method="post" action="/team/logout"><button class="btn btn-small btn-quiet" type="submit">Sign out of this laptop</button></form>`)}
+        </div>`;
+    } catch (err) {
+      if (current === 'settings') view.innerHTML = problem(err.message, 'reloadView');
+    }
+  }
+
+  async function saveShop(form) {
+    const button = form.querySelector('button[type="submit"]');
+    button.disabled = true;
+    try {
+      await api('/team/api/shop', Object.fromEntries(new FormData(form)));
+      flash('shop-msg', 'Saved. New bills show these details.');
+    } catch (err) {
+      flash('shop-msg', err.message, true);
+    }
+    button.disabled = false;
+  }
+
+  async function addPlace(form) {
+    const name = form.name.value.trim();
+    try {
+      const place = await api('/team/api/locations', { name });
+      showSettings(`Added ${place.name}.`);
+    } catch (err) {
+      flash('place-msg', err.message, true);
+    }
+  }
+
   // ── routing ─────────────────────────────────────────────────────────
-  const VIEWS = { overview: () => (report ? (drawOverview(), loadOverview(true)) : loadOverview()), pieces: showPieces, sales: showSales, suppliers: showSuppliers, exhibitions: showExhibitions, customers: showCustomers };
-  const TITLES = { overview: 'Overview', pieces: 'Pieces', sales: 'Sales', suppliers: 'Suppliers', exhibitions: 'Exhibitions', customers: 'Customers' };
+  // Same names as the phone's Master: #inventory, #piece-D-1001-1, #suppliers,
+  // #customers, #exhibitions, #stats, #bill-12, #settings.
+  const VIEWS = { inventory: showPieces, suppliers: showSuppliers, customers: showCustomers, exhibitions: showExhibitions, stats: showStats, settings: showSettings };
+  const TITLES = { inventory: 'Inventory', suppliers: 'Suppliers', customers: 'Customers', exhibitions: 'Exhibitions', stats: 'Business stats', settings: 'Settings' };
+  const OLD = { overview: 'stats', pieces: 'inventory', sales: 'stats', master: 'stats' }; // earlier addresses
   let current = null;
 
   function route() {
-    const name = VIEWS[location.hash.slice(1)] ? location.hash.slice(1) : 'overview';
+    let raw = location.hash.slice(1);
+    if (OLD[raw]) { raw = OLD[raw]; history.replaceState(null, '', '#' + raw); }
+    const pieceCode = (/^piece-([A-Za-z0-9-]+)$/.exec(raw) || [])[1];
+    const billId = (/^bill-(\d+)$/.exec(raw) || [])[1];
+    const name = pieceCode ? 'inventory' : billId ? 'stats' : (VIEWS[raw] ? raw : 'stats');
     current = name;
     nav.querySelectorAll('a').forEach((a) => {
       if (a.dataset.view === name) a.setAttribute('aria-current', 'page');
       else a.removeAttribute('aria-current');
     });
-    monthSel.hidden = monthLabel.hidden = name !== 'overview';
-    document.title = `${TITLES[name]} · Rangoli Stock`;
-    VIEWS[name]();
+    monthSel.hidden = monthLabel.hidden = name !== 'stats' || !!billId;
+    document.title = `${TITLES[name]} · Rangoli Master`;
+    piece = null; sale = null;
+    if (pieceCode) loadPiece(pieceCode);
+    else if (billId) loadSale(billId);
+    else VIEWS[name]();
   }
 
   window.addEventListener('hashchange', () => { route(); window.scrollTo(0, 0); });
@@ -718,7 +806,7 @@
     else if (act === 'reloadPieces') loadPieces();
     else if (act === 'reloadView') route();
     else if (act === 'openPiece') openPiece(button.dataset.code);
-    else if (act === 'closePiece') { piece = null; showPieces(); }
+    else if (act === 'closePiece') { piece = null; location.hash = '#inventory'; }
     else if (act === 'removeAsk') { pieceAsk = true; drawPiece(); }
     else if (act === 'removeNo') { pieceAsk = false; drawPiece(); }
     else if (act === 'removePiece') { button.disabled = true; removePiece(); }
@@ -726,7 +814,9 @@
     else if (act === 'webOn') { button.disabled = true; setWebsite(true); }
     else if (act === 'webOff') { button.disabled = true; setWebsite(false); }
     else if (act === 'openSale') openSale(button.dataset.id);
-    else if (act === 'closeSale') { sale = null; showSales(); }
+    else if (act === 'supplierPieces') { Object.assign(filters, { q: button.dataset.name, status: '', place: '' }); location.hash = '#inventory'; }
+    else if (act === 'customerBills') { salesQ = button.dataset.phone; toBills = true; location.hash = '#stats'; }
+    else if (act === 'closeSale') { sale = null; location.hash = '#stats'; }
     else if (act === 'reloadSales') loadSales();
     else if (act === 'cancelAsk') { saleAsk = true; drawSale(); }
     else if (act === 'cancelNo') { saleAsk = false; drawSale(); }
@@ -741,11 +831,14 @@
 
   view.addEventListener('submit', (event) => {
     const form = event.target;
+    if (!form.dataset.form) return; // signing out is a real form post
     event.preventDefault();
     if (form.dataset.form === 'costs') saveCosts(form);
     else if (form.dataset.form === 'piece') savePiece(form);
     else if (form.dataset.form === 'words') postPiece({ description: form.description.value }, form, 'pc-words-msg');
     else if (form.dataset.form === 'sale') saveSale(form);
+    else if (form.dataset.form === 'shop') saveShop(form);
+    else if (form.dataset.form === 'place') addPlace(form);
   });
 
   // A whole row is clickable; the code button inside it is what the keyboard reaches.
@@ -780,15 +873,15 @@
 
   // Keep this month's figures fresh while the page is open.
   setInterval(() => {
-    if (document.visibilityState === 'visible' && current === 'overview' && !editingCosts && report && report.is_current) loadOverview(true);
+    if (document.visibilityState === 'visible' && current === 'stats' && !sale && !editingCosts && report && report.is_current) loadOverview(true);
   }, 60000);
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && current === 'overview' && !editingCosts && report) loadOverview(true);
+    if (document.visibilityState === 'visible' && current === 'stats' && !sale && !editingCosts && report) loadOverview(true);
   });
 
   document.getElementById('lock').addEventListener('click', async () => {
-    try { await api('/stock/api/owner/lock', {}); } catch (e) { /* locked either way */ }
-    location.href = '/stock';
+    try { await api('/team/api/owner/lock', {}); } catch (e) { /* locked either way */ }
+    location.href = '/team';
   });
 
   route();

@@ -365,7 +365,7 @@ def test_website_needs_photo_and_publishes(app):
     stock.set_product_photo(product, jpeg())
     out = edits.set_on_website(did.lower(), True)
     assert out["website"]["status"] == "PUBLISHED" and out["website"]["on"] and out["website"]["page_url"].endswith(f"/d/{did}")
-    assert out["website"]["has_photo"] and out["website"]["photo_url"].startswith(f"/stock/api/products/{did}/photo?v=")
+    assert out["website"]["has_photo"] and out["website"]["photo_url"].startswith(f"/team/api/products/{did}/photo?v=")
     assert out["website"]["in_stock"] == 2
     assert AuditLog.query.filter_by(action="PUBLISH", product_id=product.id).count() == 1
     assert history(edits.piece_detail(a), "DESIGN")[0]["changes"] == ["Put on the website"]
@@ -667,12 +667,12 @@ def test_sale_detail_shape(app):
 # ── routes ────────────────────────────────────────────────────────────
 def signed_in(app):
     client = app.test_client()
-    assert client.post("/stock/login", data={"password": PASSWORD}).status_code in (200, 302)
+    assert client.post("/team/login", data={"password": PASSWORD}).status_code in (200, 302)
     return client
 
 
 def unlock(client):
-    response = client.post("/stock/api/owner/unlock", json={"password": OWNER}, headers=HEADERS)
+    response = client.post("/team/api/owner/unlock", json={"password": OWNER}, headers=HEADERS)
     assert response.status_code == 200, response.json
 
 
@@ -681,11 +681,11 @@ def test_routes_need_sign_in_and_unlock(app):
     sid = sale_of(sell([b])).id
     did = piece(a).product.dress_id
     calls = [
-        ("get", f"/stock/api/pieces/{a}"), ("post", f"/stock/api/pieces/{a}"),
-        ("post", f"/stock/api/pieces/{a}/remove"), ("post", f"/stock/api/products/{did}/website"),
-        ("get", f"/stock/api/products/{did}/photo"), ("get", "/stock/api/sales"),
-        ("get", f"/stock/api/sales/{sid}"), ("post", f"/stock/api/sales/{sid}/fix"),
-        ("post", f"/stock/api/sales/{sid}/cancel"),
+        ("get", f"/team/api/pieces/{a}"), ("post", f"/team/api/pieces/{a}"),
+        ("post", f"/team/api/pieces/{a}/remove"), ("post", f"/team/api/products/{did}/website"),
+        ("get", f"/team/api/products/{did}/photo"), ("get", "/team/api/sales"),
+        ("get", f"/team/api/sales/{sid}"), ("post", f"/team/api/sales/{sid}/fix"),
+        ("post", f"/team/api/sales/{sid}/cancel"),
     ]
     out = app.test_client()
     for method, url in calls:
@@ -696,12 +696,12 @@ def test_routes_need_sign_in_and_unlock(app):
             continue  # plain sign-in is enough for the photo
         response = getattr(client, method)(url, json={}, headers=HEADERS)
         assert response.status_code == 403 and response.json["error"] == "owner_locked", url
-    assert client.get(f"/stock/api/products/{did}/photo").status_code == 404
+    assert client.get(f"/team/api/products/{did}/photo").status_code == 404
     unlock(client)
     for method, url in calls:
         if method == "post":
             assert getattr(client, method)(url, json={}).status_code == 400, url  # no app header
-    assert client.get(f"/stock/api/pieces/{a}").status_code == 200
+    assert client.get(f"/team/api/pieces/{a}").status_code == 200
     assert piece(a)
 
 
@@ -711,32 +711,32 @@ def test_routes_piece_and_website(app):
     did = product.dress_id
     client = signed_in(app)
     unlock(client)
-    d = client.get(f"/stock/api/pieces/{a}").json
+    d = client.get(f"/team/api/pieces/{a}").json
     assert d["code"] == a and d["dress_id"] == did and d["history"] == []
-    d = client.post(f"/stock/api/pieces/{a}", json={"size": "l", "price_inr": 4000}, headers=HEADERS).json
+    d = client.post(f"/team/api/pieces/{a}", json={"size": "l", "price_inr": 4000}, headers=HEADERS).json
     assert d["size"] == "L" and d["price_paise"] == 400_000 and d["history"]
-    r = client.post(f"/stock/api/pieces/{a}", json={"price_inr": "free"}, headers=HEADERS)
+    r = client.post(f"/team/api/pieces/{a}", json={"price_inr": "free"}, headers=HEADERS)
     assert r.status_code == 400 and "selling price must be a number" in r.json["error"]
-    r = client.post(f"/stock/api/pieces/{a}", data="not json", headers=HEADERS)
+    r = client.post(f"/team/api/pieces/{a}", data="not json", headers=HEADERS)
     assert r.status_code == 400 and "JSON" in r.json["error"]
-    assert client.get("/stock/api/pieces/D-0000-1").status_code == 400
+    assert client.get("/team/api/pieces/D-0000-1").status_code == 400
     # website
-    r = client.post(f"/stock/api/products/{did}/website", json={"on": True}, headers=HEADERS)
+    r = client.post(f"/team/api/products/{did}/website", json={"on": True}, headers=HEADERS)
     assert r.status_code == 400 and "no photo" in r.json["error"]
     stock.set_product_photo(product, jpeg())
     db.session.commit()
-    photo = client.get(f"/stock/api/products/{did}/photo")
+    photo = client.get(f"/team/api/products/{did}/photo")
     assert photo.status_code == 200 and photo.mimetype == "image/jpeg" and photo.data[:2] == b"\xff\xd8"
     assert photo.headers["X-Content-Type-Options"] == "nosniff"
-    assert client.get("/stock/api/products/D-0000/photo").status_code == 404
-    r = client.post(f"/stock/api/products/{did}/website", json={"on": True}, headers=HEADERS)
+    assert client.get("/team/api/products/D-0000/photo").status_code == 404
+    r = client.post(f"/team/api/products/{did}/website", json={"on": True}, headers=HEADERS)
     assert r.status_code == 200 and r.json["website"]["status"] == "PUBLISHED" and r.json["dress_id"] == did
-    r = client.post(f"/stock/api/products/{did}/website", json={"on": False}, headers=HEADERS)
+    r = client.post(f"/team/api/products/{did}/website", json={"on": False}, headers=HEADERS)
     assert r.json["website"]["status"] == "HIDDEN"
     # remove
-    r = client.post(f"/stock/api/pieces/{b}/remove", headers=HEADERS)
-    assert r.status_code == 200 and r.json == {"removed": b, "dress_id": did, "bill_removed": False}
-    assert client.get(f"/stock/api/pieces/{b}").status_code == 400
+    r = client.post(f"/team/api/pieces/{b}/remove", headers=HEADERS)
+    assert r.status_code == 200 and r.json == {"removed": b, "dress_id": did}
+    assert client.get(f"/team/api/pieces/{b}").status_code == 400
 
 
 def test_routes_sales(app):
@@ -745,26 +745,26 @@ def test_routes_sales(app):
     sid = sale_of(bill).id
     client = signed_in(app)
     unlock(client)
-    listing = client.get("/stock/api/sales?q=meera").json
+    listing = client.get("/team/api/sales?q=meera").json
     assert [s["id"] for s in listing["sales"]] == [sid] and listing["limit"] == edits.SALES_LIMIT
-    assert client.get("/stock/api/sales?q=zzz").json["sales"] == []
-    d = client.get(f"/stock/api/sales/{sid}").json
+    assert client.get("/team/api/sales?q=zzz").json["sales"] == []
+    d = client.get(f"/team/api/sales/{sid}").json
     assert d["bill_no"] == bill["bill_no"] and len(d["items"]) == 2 and d["can_cancel"]
-    d = client.post(f"/stock/api/sales/{sid}/fix", json={"customer_name": "Meera R", "add": [c], "remove": [a]}, headers=HEADERS).json
+    d = client.post(f"/team/api/sales/{sid}/fix", json={"customer_name": "Meera R", "add": [c], "remove": [a]}, headers=HEADERS).json
     assert d["customer_name"] == "Meera R" and [i["code"] for i in d["items"]] == [b, c]
-    r = client.post(f"/stock/api/sales/{sid}/fix", json={"remove": [b, c]}, headers=HEADERS)
+    r = client.post(f"/team/api/sales/{sid}/fix", json={"remove": [b, c]}, headers=HEADERS)
     assert r.status_code == 400 and "at least one piece" in r.json["error"]
-    r = client.post(f"/stock/api/sales/{sid}/fix", json={"payment": "BARTER"}, headers=HEADERS)
+    r = client.post(f"/team/api/sales/{sid}/fix", json={"payment": "BARTER"}, headers=HEADERS)
     assert r.status_code == 400 and "Choose how" in r.json["error"]
-    assert client.get("/stock/api/sales/999999").status_code == 400
-    assert client.get("/stock/api/sales/99999999999999").status_code in (400, 404)
-    assert client.post("/stock/api/sales/99999999999999/fix", json={}, headers=HEADERS).status_code in (400, 404)
-    r = client.post(f"/stock/api/sales/{sid}/cancel", headers=HEADERS)
+    assert client.get("/team/api/sales/999999").status_code == 400
+    assert client.get("/team/api/sales/99999999999999").status_code in (400, 404)
+    assert client.post("/team/api/sales/99999999999999/fix", json={}, headers=HEADERS).status_code in (400, 404)
+    r = client.post(f"/team/api/sales/{sid}/cancel", headers=HEADERS)
     assert r.status_code == 200 and r.json["cancelled"] is True
     assert piece(b).status == "IN_STOCK"
-    r = client.post(f"/stock/api/sales/{sid}/cancel", headers=HEADERS)
+    r = client.post(f"/team/api/sales/{sid}/cancel", headers=HEADERS)
     assert r.status_code == 400 and "already cancelled" in r.json["error"]
-    r = client.post(f"/stock/api/sales/{sid}/fix", json={"customer_name": "x"}, headers=HEADERS)
+    r = client.post(f"/team/api/sales/{sid}/fix", json={"customer_name": "x"}, headers=HEADERS)
     assert r.status_code == 400 and "cancelled" in r.json["error"]
 
 
@@ -823,7 +823,7 @@ def test_remove_after_the_bill_was_cancelled(app):
     d = edits.piece_detail(a)
     assert d["can_remove"] is True and d["why_not_remove"] == ""
     result = edits.remove_piece(a)
-    assert result["removed"] == a and result["bill_removed"] is False
+    assert result["removed"] == a
     assert Piece.query.filter_by(code=a).first() is None
     # the cancelled bill keeps its lines, without the piece
     db.session.expire_all()
@@ -847,13 +847,19 @@ def test_remove_refused_when_a_real_bill_had_it(app):
     assert d["why_not_remove"] == f"{a} has been on bill {first['bill_no']}, so it can't be removed. Mark it missing instead."
 
 
-def test_removing_the_last_piece_of_a_supplier_bill_removes_the_bill(app):
+def test_removing_the_last_piece_of_a_supplier_bill_keeps_the_bill_and_its_photo(app):
     a, b = pieces(2)
     bill_id = piece(a).bill_id
-    assert edits.remove_piece(a)["bill_removed"] is False
-    assert SupplierBill.query.get(bill_id) is not None
-    assert edits.remove_piece(b)["bill_removed"] is True
-    assert SupplierBill.query.get(bill_id) is None
+    db.session.get(SupplierBill, bill_id).photo = b"the scanned bill"
+    db.session.commit()
+    result = edits.remove_piece(a)
+    assert result["removed"] == a and "bill_removed" not in result
+    assert len(StockEdit.query.filter_by(kind="PIECE_REMOVED", code=a).one().changes) == 1
+    edits.remove_piece(b)
+    db.session.expire_all()
+    bill = db.session.get(SupplierBill, bill_id)
+    assert bill is not None and bill.photo == b"the scanned bill"
+    assert Piece.query.filter_by(bill_id=bill_id).count() == 0
     row = StockEdit.query.filter_by(kind="PIECE_REMOVED", code=b).one()
-    assert row.changes[1].startswith("Supplier bill B-") and row.changes[1].endswith("had no other pieces, so it was removed too")
+    assert row.changes[1].startswith("Supplier bill B-") and row.changes[1].endswith("has no pieces left; the bill is kept")
     assert "Manya Fashions" in row.changes[1]

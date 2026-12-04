@@ -184,7 +184,7 @@ def test_bill_photo_uses_the_shops_supplier_name(client, app, monkeypatch):
     monkeypatch.setitem(app.config, "GEMINI_API_KEY", "test-key")
     _fake_gemini(monkeypatch, {"gemini-4-hydrogen": '{"supplier": "M/S AMRIT STUDIO", "supplier_gstin": "19CFQPS9578J1Z2", "bill_no": "88", "lines": []}'})
     read = client.post(
-        "/stock/api/bills/read", data={"photo": (io.BytesIO(_jpeg()), "bill.jpg")},
+        "/team/api/bills/read", data={"photo": (io.BytesIO(_jpeg()), "bill.jpg")},
         headers={"X-Stock-App": "1"}, content_type="multipart/form-data",
     )
     assert read.status_code == 200, read.json
@@ -482,66 +482,66 @@ def client(app):
 
 
 def login(client):
-    response = client.post("/stock/login", data={"password": PASSWORD})
+    response = client.post("/team/login", data={"password": PASSWORD})
     assert response.status_code == 302
 
 
 def unlock(client):
-    response = client.post("/stock/api/owner/unlock", json={"password": OWNER}, headers={"X-Stock-App": "1"})
+    response = client.post("/team/api/owner/unlock", json={"password": OWNER}, headers={"X-Stock-App": "1"})
     assert response.status_code == 200, response.json
     return response.json
 
 
 def test_pages_need_sign_in(client):
-    assert client.get("/stock").status_code == 302
-    assert client.get("/stock/api/home").status_code == 401
-    assert client.post("/stock/login", data={"password": "nope"}).status_code == 401
-    assert client.get("/stock/sw.js").status_code == 200
-    assert client.get("/stock/manifest.webmanifest").json["start_url"] == "/stock"
+    assert client.get("/team").status_code == 302
+    assert client.get("/team/api/home").status_code == 401
+    assert client.post("/team/login", data={"password": "nope"}).status_code == 401
+    assert client.get("/team/sw.js").status_code == 200
+    assert client.get("/team/manifest.webmanifest").json["start_url"] == "/team"
 
 
 def test_api_flow_over_http(client, app):
     login(client)
-    assert client.get("/stock").status_code == 200
+    assert client.get("/team").status_code == 200
     headers = {"X-Stock-App": "1"}
-    assert client.post("/stock/api/bills", json={}).status_code == 400  # missing header
+    assert client.post("/team/api/bills", json={}).status_code == 400  # missing header
 
     bill = {
         "supplier": "Brinda Fashions", "bill_no": "BF-77", "bill_date": "2026-09-01", "total_inr": 9000,
         "lines": [{"title": "Cord set", "quantity": 2, "cost_inr": 1895, "price_inr": 3600, "sizes": {}}],
     }
-    saved = client.post("/stock/api/bills", json=bill, headers=headers)
+    saved = client.post("/team/api/bills", json=bill, headers=headers)
     assert saved.status_code == 200, saved.json
     codes = saved.json["codes"]
 
-    sync = client.get("/stock/api/sync").json
+    sync = client.get("/team/api/sync").json
     assert {p["c"] for p in sync["pieces"]} >= set(codes)
     assert sync["locations"]
 
-    tag = client.get(f"/stock/tag/{codes[0]}.svg")
+    tag = client.get(f"/team/tag/{codes[0]}.svg")
     assert tag.status_code == 200 and tag.mimetype == "image/svg+xml"
 
-    ops = client.post("/stock/api/ops", headers=headers, json={"ops": [
+    ops = client.post("/team/api/ops", headers=headers, json={"ops": [
         {"ref": "phone-sale-0001", "kind": "sale", "payment": "CASH", "customer_phone": "", "items": [{"code": codes[0]}]},
     ]})
     result = ops.json["results"][0]
     assert result["ok"], result
 
     shop = {"name": "Rangoli Boutique", "gstin": "36ABCDE1234F1Z5", "address": "Hyderabad"}
-    assert client.post("/stock/api/shop", headers=headers, json=shop).status_code == 403  # owner only
+    assert client.post("/team/api/shop", headers=headers, json=shop).status_code == 403  # owner only
     unlock(client)
-    assert client.post("/stock/api/shop", headers=headers, json=shop).status_code == 200
+    assert client.post("/team/api/shop", headers=headers, json=shop).status_code == 200
     token = result["sale"]["bill_url"].rsplit("/", 1)[1]
     page = app.test_client().get(f"/bill/{token}")  # public, no sign-in
     assert page.status_code == 200
     assert "36ABCDE1234F1Z5" not in page.text and "GST" not in page.text and result["sale"]["bill_no"] in page.text
     assert app.test_client().get("/bill/not-a-real-token").status_code == 404
 
-    jobs = client.get("/stock/api/print-jobs").json["jobs"]
+    jobs = client.get("/team/api/print-jobs").json["jobs"]
     assert jobs == [] or all("labels" in j for j in jobs)
-    assert client.get("/stock/api/printer").json["ready"] is True
+    assert client.get("/team/api/printer").json["ready"] is True
 
-    bad_photo = client.post(f"/stock/api/products/{saved.json['products'][0]['dress_id']}/photo", headers=headers,
+    bad_photo = client.post(f"/team/api/products/{saved.json['products'][0]['dress_id']}/photo", headers=headers,
                             data={"photo": (io.BytesIO(b"not a photo"), "x.jpg")}, content_type="multipart/form-data")
     assert bad_photo.status_code == 400
 
@@ -551,25 +551,25 @@ def test_master_needs_the_owner_password(app):
     client = app.test_client()
     login(client)
     headers = {"X-Stock-App": "1"}
-    status = client.get("/stock/api/owner").json
+    status = client.get("/team/api/owner").json
     assert status == {"setup": "ready", "unlocked": False, "idle_minutes": 10}
-    for path in ("/stock/api/master", "/stock/api/exhibitions", "/stock/api/reports/pieces"):
+    for path in ("/team/api/master", "/team/api/exhibitions", "/team/api/reports/pieces"):
         locked = client.get(path)
         assert locked.status_code == 403 and locked.json["error"] == "owner_locked", path
-    assert client.post("/stock/api/locations", headers=headers, json={"name": "Rack 9"}).status_code == 403
-    assert client.get("/stock/api/home").status_code == 200  # workers' figures stay open
-    assert "stock_cost_paise" not in client.get("/stock/api/home").json
+    assert client.post("/team/api/locations", headers=headers, json={"name": "Rack 9"}).status_code == 403
+    assert client.get("/team/api/home").status_code == 200  # workers' figures stay open
+    assert "stock_cost_paise" not in client.get("/team/api/home").json
 
-    wrong = client.post("/stock/api/owner/unlock", headers=headers, json={"password": PASSWORD})
+    wrong = client.post("/team/api/owner/unlock", headers=headers, json={"password": PASSWORD})
     assert wrong.status_code == 400  # the shop password is not the owner's
     info = unlock(client)
     assert info["unlocked"] and info["grant"]
-    master = client.get("/stock/api/master")
+    master = client.get("/team/api/master")
     assert master.status_code == 200 and "stock_cost_paise" in master.json and "margin_today_paise" in master.json
-    assert client.get("/stock/api/exhibitions").status_code == 200
+    assert client.get("/team/api/exhibitions").status_code == 200
 
-    client.post("/stock/api/owner/lock", headers=headers, json={})
-    assert client.get("/stock/api/master").status_code == 403
+    client.post("/team/api/owner/lock", headers=headers, json={})
+    assert client.get("/team/api/master").status_code == 403
 
 
 def test_master_locks_after_ten_idle_minutes(app):
@@ -578,16 +578,16 @@ def test_master_locks_after_ten_idle_minutes(app):
     unlock(client)
     with client.session_transaction() as sess:
         sess["stock_owner_until"] = sess["stock_owner_until"] - 11 * 60
-    assert client.get("/stock/api/master").status_code == 403
-    assert client.get("/stock/api/owner").json["unlocked"] is False
+    assert client.get("/team/api/master").status_code == 403
+    assert client.get("/team/api/owner").json["unlocked"] is False
 
     unlock(client)
     with client.session_transaction() as sess:
         before = sess["stock_owner_until"] = sess["stock_owner_until"] - 5 * 60
-    client.get("/stock/api/master", headers={"X-Stock-Background": "1"})  # a refresh doesn't keep it open
+    client.get("/team/api/master", headers={"X-Stock-Background": "1"})  # a refresh doesn't keep it open
     with client.session_transaction() as sess:
         assert sess["stock_owner_until"] == before
-    client.get("/stock/api/master")  # using it does
+    client.get("/team/api/master")  # using it does
     with client.session_transaction() as sess:
         assert sess["stock_owner_until"] > before + 4 * 60
 
@@ -598,13 +598,13 @@ def test_a_stale_cookie_cannot_undo_a_lock(app):
     login(client)
     unlock(client)
     stale = client.get_cookie("session").value
-    assert client.post("/stock/api/owner/lock", headers={"X-Stock-App": "1"}).status_code == 200
+    assert client.post("/team/api/owner/lock", headers={"X-Stock-App": "1"}).status_code == 200
     client.set_cookie("session", stale)  # the late reply overwrites the lock
-    assert client.get("/stock/api/master").status_code == 403
-    assert client.get("/stock/api/owner").json["unlocked"] is False
+    assert client.get("/team/api/master").status_code == 403
+    assert client.get("/team/api/owner").json["unlocked"] is False
 
     unlock(client)  # the password still opens it again
-    assert client.get("/stock/api/master").status_code == 200
+    assert client.get("/team/api/master").status_code == 200
 
 
 def test_counts_and_moves_need_the_owner(app):
@@ -616,7 +616,7 @@ def test_counts_and_moves_need_the_owner(app):
     headers = {"X-Stock-App": "1"}
 
     def send(op):
-        return client.post("/stock/api/ops", headers=headers, json={"ops": [op]}).json["results"][0]
+        return client.post("/team/api/ops", headers=headers, json={"ops": [op]}).json["results"][0]
 
     move = {"ref": "move-" + stock.secrets.token_hex(6), "kind": "move", "to_location_id": rack, "codes": saved["codes"][:1]}
     refused = send(move)
@@ -624,7 +624,7 @@ def test_counts_and_moves_need_the_owner(app):
     assert send({**move, "grant": "123.abc"})["ok"] is False  # a made-up grant
 
     grant = unlock(client)["grant"]
-    client.post("/stock/api/owner/lock", headers=headers, json={})
+    client.post("/team/api/owner/lock", headers=headers, json={})
     # Queued while Master was open, sent after it locked: still saved.
     assert send({**move, "grant": grant})["ok"] is True
 
@@ -642,12 +642,62 @@ def test_master_stays_shut_without_an_owner_password(app):
     try:
         client = app.test_client()
         login(client)
-        assert client.get("/stock/api/owner").json["setup"] == "missing"
-        refused = client.post("/stock/api/owner/unlock", headers={"X-Stock-App": "1"}, json={"password": ""})
+        assert client.get("/team/api/owner").json["setup"] == "missing"
+        refused = client.post("/team/api/owner/unlock", headers={"X-Stock-App": "1"}, json={"password": ""})
         assert refused.status_code == 409
-        assert client.get("/stock/api/master").status_code == 403
+        assert client.get("/team/api/master").status_code == 403
         app.config["STOCK_OWNER_PASSWORD"] = PASSWORD  # the same as the shop password: refused too
-        assert client.get("/stock/api/owner").json["setup"] == "same"
-        assert client.post("/stock/api/owner/unlock", headers={"X-Stock-App": "1"}, json={"password": PASSWORD}).status_code == 409
+        assert client.get("/team/api/owner").json["setup"] == "same"
+        assert client.post("/team/api/owner/unlock", headers={"X-Stock-App": "1"}, json={"password": PASSWORD}).status_code == 409
     finally:
         app.config["STOCK_OWNER_PASSWORD"] = OWNER
+
+
+def test_team_and_master_are_separate_apps(client):
+    login(client)
+    team = client.get("/team")
+    master = client.get("/master")
+    assert team.status_code == 200 and master.status_code == 200
+    assert b'data-app="team"' in team.data and b"<title>Rangoli Team</title>" in team.data
+    assert b'data-app="master"' in master.data and b"<title>Rangoli Master</title>" in master.data
+    assert b'href="/master/manifest.webmanifest"' in master.data
+    team_app = client.get("/team/manifest.webmanifest").json
+    master_app = client.get("/master/manifest.webmanifest").json
+    assert (team_app["name"], team_app["start_url"], team_app["scope"]) == ("Rangoli Team", "/team", "/team")
+    assert (master_app["name"], master_app["start_url"], master_app["scope"]) == ("Rangoli Master", "/master", "/master")
+    team_sw = client.get("/team/sw.js").get_data(as_text=True)
+    master_sw = client.get("/master/sw.js").get_data(as_text=True)
+    assert "const BASE = '/team'" in team_sw and "rangoli-team-" in team_sw
+    assert "const BASE = '/master'" in master_sw and "rangoli-master-" in master_sw
+
+
+def test_old_stock_links_still_work(client):
+    login(client)
+    for old, new in [
+        ("/stock", "/team"),
+        ("/stock/", "/team"),
+        ("/stock/print", "/team/print"),
+        ("/stock/login?next=/stock", "/team/login?next=/stock"),
+        ("/stock/tag/D-1001-1.svg", "/team/tag/D-1001-1.svg"),
+        ("/stock/api/home", "/team/api/home"),
+        ("/stock/dashboard", "/master/dashboard"),
+        ("/stock/unlock?next=/stock/dashboard", "/master/unlock?next=/stock/dashboard"),
+        ("/stock/reports/sales-2026-10.csv", "/master/reports/sales-2026-10.csv"),
+    ]:
+        response = client.get(old)
+        assert response.status_code == 308, old
+        assert response.headers["Location"] == new, old
+    # A phone with the old app sends its waiting changes to the old address:
+    # 308 keeps the POST and its body.
+    assert client.post("/stock/api/ops", json={"ops": []}).status_code == 308
+    # The old offline copy switches itself off.
+    old_sw = client.get("/stock/sw.js")
+    assert old_sw.status_code == 200 and "unregister" in old_sw.get_data(as_text=True)
+
+
+def test_sign_in_only_returns_to_our_own_pages(client):
+    for bad in ("https://evil.example/", "//evil.example/team", "/admin", "/teamx"):
+        response = client.post("/team/login", data={"password": PASSWORD, "next": bad})
+        assert response.status_code == 302 and response.headers["Location"] == "/team", bad
+    response = client.post("/team/login", data={"password": PASSWORD, "next": "/master/dashboard"})
+    assert response.headers["Location"] == "/master/dashboard"

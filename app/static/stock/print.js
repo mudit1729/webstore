@@ -1,4 +1,4 @@
-/* Rangoli Stock print station: runs on the shop laptop next to the label
+/* Rangoli Team print station: runs on the shop laptop next to the label
  * printer. It checks for tags sent from the phone and prints them on
  * 50 × 25 mm labels through the browser's print window. */
 (() => {
@@ -26,7 +26,7 @@
 
   async function api(path, method = 'GET') {
     const res = await fetch(path, { method, headers: { 'X-Stock-App': '1', 'Content-Type': 'application/json' }, body: method === 'POST' ? '{}' : undefined, credentials: 'same-origin', cache: 'no-store' });
-    if (res.status === 401) { location.href = '/stock/login?next=/stock/print'; throw new Error('signed out'); }
+    if (res.status === 401) { location.href = '/team/login?next=/team/print'; throw new Error('signed out'); }
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
     return res.json();
   }
@@ -42,7 +42,7 @@
       return;
     }
     queueEl.innerHTML = jobs.map((job) => {
-      const labels = job.labels.slice(0, 12).map((l) => `<img src="/stock/tag/${encodeURIComponent(l.code)}.svg" alt="${esc(l.code)}" loading="lazy">`).join('');
+      const labels = job.labels.slice(0, 12).map((l) => `<img src="/team/tag/${encodeURIComponent(l.code)}.svg" alt="${esc(l.code)}" loading="lazy">`).join('');
       const more = job.labels.length > 12 ? `<span class="muted small">and ${job.labels.length - 12} more</span>` : '';
       const ask = askDone === job.id
         ? `<div class="confirm"><strong>Did all ${job.labels.length} tags print?</strong>
@@ -59,7 +59,7 @@
     if (printing) return;
     printing = true;
     try {
-      const svgs = await Promise.all(job.labels.map((l) => fetch(`/stock/tag/${encodeURIComponent(l.code)}.svg`, { credentials: 'same-origin' }).then((r) => {
+      const svgs = await Promise.all(job.labels.map((l) => fetch(`/team/tag/${encodeURIComponent(l.code)}.svg`, { credentials: 'same-origin' }).then((r) => {
         if (!r.ok) throw new Error(`Tag ${l.code} could not be drawn.`);
         return r.text();
       })));
@@ -83,7 +83,7 @@
   }
 
   async function markDone(id) {
-    await api(`/stock/api/print-jobs/${id}/done`, 'POST');
+    await api(`/team/api/print-jobs/${id}/done`, 'POST');
     askDone = null;
     jobs = jobs.filter((j) => j.id !== id);
     draw();
@@ -92,7 +92,7 @@
   async function poll() {
     if (printing) return;
     try {
-      const data = await api('/stock/api/print-jobs');
+      const data = await api('/team/api/print-jobs');
       jobs = data.jobs;
       setStatus(true, `Ready · checked ${time(Date.now())}`);
       draw();

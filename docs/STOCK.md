@@ -1,17 +1,37 @@
-# Rangoli Stock: the shop's phone app
+# Rangoli Team and Rangoli Master: the shop's apps
 
-`https://www.rangoli-boutique.com/stock` is the stock app for the shop phone. It
-opens like a website, can be added to the home screen, and keeps working with
-no signal: sales and scans are saved on the phone and sent when it is back
-online.
+The shop's stock app lives at two addresses:
 
-The app has three views, switched at the top of every screen:
+- `https://www.rangoli-boutique.com/team` is **Rangoli Team**, for everyone in
+  the shop: Stock in and Sale, switched at the top of every screen. It never
+  shows Master.
+- `https://www.rangoli-boutique.com/master` is **Rangoli Master**, for the
+  owner. On a phone it is the six Master tiles. On a laptop (a wide window with
+  a mouse) it moves on to `/master/dashboard`, which has the same six sections in
+  the same order with more room. A dashboard opened in a narrow window goes back
+  to the phone layout. `/master?phone` keeps the phone layout on a laptop (to
+  pack an exhibition with a USB scanner, say).
+
+Both open like a website, can be added to the home screen as two separate apps,
+and keep working with no signal: sales and scans are saved on the phone and sent
+when it is back online. The address after `#` is the same on phone and laptop
+(`#inventory`, `#piece-D-1001-1`, `#suppliers`, `#customers`, `#exhibitions`,
+`#stats`, `#bill-12`, `#settings`), so a link opens the same thing on either.
+
+Old `/stock` links still work: every `/stock/…` address forwards (308, which
+keeps a phone's waiting sales intact) to `/team/…`, or to `/master/…` for the
+dashboard, unlock and report files. A phone that had the old app installed
+drops its old offline copy by itself; add `/team` or `/master` to its home
+screen again.
+
+| View | Who | What it does |
+|---|---|---|
 
 | View | Who | What it does |
 |---|---|---|
 | **Stock in** (mehendi green) | Workers | 1. Photo of a supplier bill → Gemini reads the items. 2. Check each item: the tag name, cost, price and sizes. **MU 50%**, **MU 100%** and **MU 200%** set the selling price to the cost plus that markup, rounded up to ₹100. Every piece needs a size (Free size if it has none), because the size prints on the tag. Pick the supplier from the shop's list (the name read from the bill is picked already, and "Someone else" adds a new one). Stock in doesn't ask where the pieces go: they start on the shop's first rack, and Master's Inventory moves them. 3. Print the tags (40 × 30 mm, or 50 × 25 mm) on a Bluetooth label printer. Each piece gets a code like `D-1020-3`. Website photos are also here |
 | **Sale** (kumkum red) | Workers | Pick where the sale happens: **Home**, or an exhibition that is on now (a new show is added in Master). Scan tags (Bluetooth scanner, camera or typing), change a price, take the customer's name, phone number and payment (name and number are optional), complete the sale. The number starts at +91; NRI customers' numbers take their country code (+1, +44, +971, +65, +61). After the sale, two buttons send the bill: **on WhatsApp** or **as a text message**. The message is the bill itself: a greeting by name, the bill number and date, each piece with its size and price, the total and how it was paid. There is no GST anywhere in the app. **Exchange**, next to Sale: scan a piece the customer brought back and its bill opens (or type the bill number, their number or name), tick what came back, scan what they take instead. The exchange gets its own bill number; the customer pays the difference by card, Google Pay or cash, or gets it back in cash or Google Pay, or it is an even exchange. No time limit. Pieces that come back go back into stock where the exchange happened |
-| **Master** (neel blue) | Owner only | Today's sales, stock at cost and margin; inventory search; exhibitions (stall fee, pieces out and back, what is left after the fee; closing a show marks unreturned pieces missing); inventory: tap a piece to change it (name, size, price, cost, supplier, the day it came in, where it is, in stock or missing), ask for a new tag, remove one added by mistake, and put its design on the website or take it off (with its photo). The home screen has six tiles, two to a row: Inventory and Suppliers, Customers and Exhibitions, Business stats and Settings. Suppliers, Customers and Business stats open the laptop dashboard. There is no stock count any more; the server still accepts counts already waiting on a phone |
+| **Master** (neel blue), at `/master` | Owner only | Today's sales, stock at cost and margin, then six tiles, two to a row: **Inventory** (search by code, name, size or supplier, filter by status and place; tap a piece to change it: name, size, price, cost, supplier, the day it came in, where it is, in stock or missing; ask for a new tag, remove one added by mistake, put its design on the website or take it off, with its photo), **Suppliers** (what each one sold, their margin; tap one for their pieces), **Customers** (spend, bills and pieces; **Their bills** and **WhatsApp**), **Exhibitions** (stall fee, pieces out and back, what is left after the fee; closing a show marks unreturned pieces missing), **Business stats** (the month's figures, below) with the **Bills** (find, fix or cancel one), and **Settings** (what the customer's bill says, racks and rooms). There is no stock count any more; the server still accepts counts already waiting on a phone |
 
 **Suppliers.** The 14 suppliers on the shop's FY 2026-27 purchase sheet
 (Apr–Oct 2026) are loaded by migration `e5f6a7b8c9d0`, with their GSTINs and
@@ -30,7 +50,8 @@ view a phone is in. Phones set to dark mode get a dark version. The type is
 Anek Latin; piece codes are set narrow and totals wide.
 
 Master asks for the **owner password** and locks again after 10 minutes
-without use, or as soon as the phone goes back to Stock in or Sale. Workers never
+without use, or with its **Lock** button. Rangoli Team neither unlocks nor
+locks it, so the owner can keep Master open in one tab and Stock in in another. Workers never
 get costs, margins or stall fees on their phone; the server leaves them out.
 Counts and moves queued while Master was unlocked still save later (for example
 at a venue with no signal), for up to 7 days.
@@ -55,9 +76,10 @@ Deploying runs `flask db upgrade`, which adds the stock tables
 
 ## On the phone
 
-1. Open `www.rangoli-boutique.com/stock` and sign in with the shop password.
-2. Add it to the home screen (Share → Add to Home Screen on iPhone; ⋮ → Add to
-   Home screen on Android).
+1. Open `www.rangoli-boutique.com/team` and sign in with the shop password. The
+   owner also opens `www.rangoli-boutique.com/master`.
+2. Add each to the home screen (Share → Add to Home Screen on iPhone; ⋮ → Add to
+   Home screen on Android). They show up as Rangoli Team and Rangoli Master.
 3. Pair the Bluetooth barcode scanner in keyboard (HID) mode. Scans work on
    every screen without tapping a box first.
 4. Without a scanner, tap the camera button beside the scan box and hold the
@@ -81,7 +103,7 @@ that understands TSPL (most cheap 2-inch thermal label printers do).
   in a black band. A piece saved before sizes were required gets an empty
   box there to write the size in.
 - A Phomemo printer talks to one device at a time. Close the Phomemo app on
-  any phone before connecting from Rangoli Stock.
+  any phone before connecting from Rangoli Team.
 - If a Phomemo printer ever stops printing and its light says it is waiting
   for data, switch it off and on: it is holding half a tag.
 - **Android:** use Chrome. Tap **Connect** on the tags screen and pick the
@@ -99,27 +121,27 @@ that understands TSPL (most cheap 2-inch thermal label printers do).
 
 ## On the shop laptop
 
-Tags print from the phone only. The old laptop print page (`/stock/print`) is
+Tags print from the phone only. The old laptop print page (`/team/print`) is
 no longer linked from the app or the dashboard.
 
-## The owner's dashboard
+## Master on the laptop
 
-`www.rangoli-boutique.com/stock/dashboard` is part of Master: after the shop
-password it asks for the owner password, and it locks again after 10 minutes
-without use or with the **Lock** button. It is made for the laptop and also
-works on a phone.
+`www.rangoli-boutique.com/master` on a laptop opens `/master/dashboard`: after
+the shop password it asks for the owner password, and it locks again after 10
+minutes without use or with the **Lock** button. Its tabs are the phone's six
+tiles, in the same order.
 
 | Tab | What it shows |
 |---|---|
-| Overview | For the chosen month: profit, sales (with how many were exchanges), stock at cost at the start and end of the month, pieces unsold for 90+ days, how the profit adds up (sales − cost of what sold − stall fees − other costs), the oldest unsold pieces, suppliers and where the sales came from |
-| Pieces | Every piece, searchable by code, name, supplier or size, filtered by status and place. Click a piece to change anything about it: the name (for every piece of the design), size, selling price, cost, supplier (for every piece on that supplier bill), the day it came in, where it is, In stock or Missing. Ask for a new tag (it shows under Print tags on the phone), see every change made, put the design on the website or take it off, add or change its photo and the words on the website. A piece added by mistake can be removed if it was never on a bill, or only on bills that were cancelled; otherwise the editor says which bill stops it. A supplier bill left with no pieces is removed with its last piece |
-| Suppliers | Per supplier: bills, pieces bought and sold, what was paid and the margin on what sold |
-| Exhibitions | Per show: pieces taken, sold, still out or missing, sales, stall fee and what is left after the fee |
-| Sales | Every bill, newest first, searchable by bill number, tag code, name or phone. Open one to change the customer's name and number, how they paid, where it was sold or a piece's price, take a piece off (it goes back into stock where it was) or add one. **Cancel this bill** keeps its number, marks it cancelled, puts its pieces back into stock and takes it out of every figure. An exchange bill only lets the name and number change; a bill with a piece exchanged later can't be cancelled. After a change, send the corrected bill on WhatsApp or as a text message |
-| Customers | Customers by phone number (with the country code for numbers from abroad): the name given at their latest sale, bills, pieces, spend, first and last bill |
+| Inventory | Every piece, searchable by code, name, supplier or size, filtered by status and place. Click a piece to change anything about it: the name (for every piece of the design), size, selling price, cost, supplier (for every piece on that supplier bill), the day it came in, where it is, In stock or Missing. Ask for a new tag (it shows under Print tags on the phone), see every change made, put the design on the website or take it off, add or change its photo and the words on the website. A piece added by mistake can be removed if it was never on a bill, or only on bills that were cancelled; otherwise the editor says which bill stops it. The supplier bill always stays, with its photo, even after its last piece is removed |
+| Suppliers | Per supplier: bills, pieces bought and sold, what was paid and the margin on what sold. Click a supplier for their pieces in Inventory |
+| Customers | Customers by phone number (with the country code for numbers from abroad): the name given at their latest sale, bills, pieces, spend, first and last bill. Click the number of bills to see them |
+| Exhibitions | Per show: pieces taken, sold, still out or missing, sales, stall fee and what is left after the fee. A show's name opens it (to pack pieces, scan them back or close it); **Start an exhibition** adds one |
+| Business stats | For the chosen month: profit, sales (with how many were exchanges), stock at cost at the start and end of the month, pieces unsold for 90+ days, how the profit adds up (sales − cost of what sold − stall fees − other costs), the oldest unsold pieces, suppliers and where the sales came from. Below that, **Bills**: every bill, newest first, searchable by bill number, tag code, name or phone. Open one to change the customer's name and number, how they paid, where it was sold or a piece's price, take a piece off (it goes back into stock where it was) or add one. **Cancel this bill** keeps its number, marks it cancelled, puts its pieces back into stock and takes it out of every figure. An exchange bill only lets the name and number change; a bill with a piece exchanged later can't be cancelled. After a change, send the corrected bill on WhatsApp or as a text message |
+| Settings | What the customer's bill says (shop name, address, phone), racks and rooms, and signing out |
 
 - Staff and rent are not in the app, so each month's **Staff and tailoring**
-  and **Rent, electricity, other** are typed in on the Overview. Until both
+  and **Rent, electricity, other** are typed in on Business stats. Until both
   are added, the profit says "so far".
 - A show's stall fee counts in the month it starts.
 - **Sales for the accountant (CSV)** lists each piece sold that month with its
@@ -131,7 +153,7 @@ works on a phone.
 - An exchange is not counted as a new bill: a piece brought back takes one off
   the pieces sold and its price off the sales.
 - A bill added long after its stock arrived can carry the day it arrived
-  (`received_on` on `POST /stock/api/bills`, between the bill date and today).
+  (`received_on` on `POST /team/api/bills`, between the bill date and today).
   The pieces then count as stock from that day, and the month list goes back
   to the earliest supplier bill.
 
@@ -151,7 +173,7 @@ works on a phone.
   to the rack it was sold from and its `SOLD` move is deleted, as if it was
   never sold (the shop's first rack when that exhibition has closed). A removed
   piece is deleted with its moves; the phones drop it on their next sync from
-  the `removed` list in `/stock/api/sync`.
+  the `removed` list in `/team/api/sync`.
 - Removing a piece from a cancelled bill (migration `c9d0e1f2a3b4`):
   `stock_sale_items.piece_id` may be empty. When a piece whose only bills were
   cancelled is removed, those lines keep their code, name, size and price and
@@ -159,14 +181,14 @@ works on a phone.
 - The website: a design shows on rangoli-boutique.com when its status is
   `PUBLISHED` (or `SOLD_OUT`, shown as sold out). It goes on by itself once it
   has a photo and a printed tag, or by hand from the inventory on the phone or
-  the laptop (`POST /stock/api/products/<dress_id>/website`, needs a photo).
+  the laptop (`POST /team/api/products/<dress_id>/website`, needs a photo).
   Taken off by hand it stays off. Its price on the website is the lowest
   price of its pieces in stock.
 - Exchanges (migration `a7b8c9d0e1f2`): an exchange is a new sale with
   `exchange_of_id` pointing at the earlier bill. Each piece brought back is a
   line with a negative amount and `returned_item_id` pointing at the line it
   undoes (unique, so a piece is exchanged once per sale). The payment is
-  `EVEN` when nothing changes hands. `GET /stock/api/sales/find?q=` finds a bill
+  `EVEN` when nothing changes hands. `GET /team/api/sales/find?q=` finds a bill
   by a piece code, bill number, phone number or name, without costs.
 - Phone numbers are stored with their country code, digits only
   (`919876543210`, `14155550123`). Ten digits on their own are Indian.
@@ -178,8 +200,8 @@ works on a phone.
   pieces twice.
 - Bill numbers are taken one sale at a time (a Postgres advisory lock), so two
   phones selling in the same second get consecutive numbers.
-- The API is under `/stock/api/` and needs the signed-in shop session plus an
-  `X-Stock-App: 1` header on writes. Master's routes (`/stock/api/master`,
+- The API is under `/team/api/` and needs the signed-in shop session plus an
+  `X-Stock-App: 1` header on writes. Master's routes (`/team/api/master`,
   exhibitions, locations, shop settings, reports) also need the owner unlock
   and answer `403 owner_locked` without it. The bill page `/bill/<token>` is
   public with an unguessable token.

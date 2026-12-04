@@ -48,6 +48,12 @@ from app.services.labels import format_inr, label_svg
 from app.services.stock_service import StockError
 
 ASSETS = ("app.js", "app.css", "print.js", "dashboard.js", "bt-print.js", "scan.js")
+# The shop's app lives at /team (Stock in and Sale, for everyone) and the
+# owner's at /master (Master on a phone, the dashboard on a laptop). Both use
+# the API under /team/api. Old /stock addresses are sent on.
+TEAM = "/team"
+MASTER = "/master"
+APP_NAMES = {"team": "Rangoli Team", "master": "Rangoli Master"}
 MAX_PHOTO_SIDE = 2000
 LOCK_AFTER = 5
 LOCK_SECONDS = 15 * 60
@@ -213,6 +219,14 @@ def _try_owner_password(password: str) -> str | None:
     return "That is not the owner password."
 
 
+def _safe_next(value, default: str) -> str:
+    """Only a path inside the two apps; anything else goes to the default."""
+    value = str(value or "")
+    if value.startswith("//") or not (value == TEAM or value == MASTER or value.startswith((f"{TEAM}/", f"{TEAM}#", f"{MASTER}/", f"{MASTER}#", f"{TEAM}?", f"{MASTER}?"))):
+        return default
+    return value
+
+
 def page_login_required(fn):
     @wraps(fn)
     def wrapper(*args, **kwargs):
@@ -274,13 +288,11 @@ def owner_api(fn):
     return api(wrapper)
 
 
-@stock_bp.route("/stock/login", methods=["GET", "POST"])
+@stock_bp.route(f"{TEAM}/login", methods=["GET", "POST"])
 def login():
     if not _password():
         return render_template("stock/off.html"), 404
-    next_path = request.values.get("next") or "/stock"
-    if not next_path.startswith("/stock") or next_path.startswith("//"):
-        next_path = "/stock"
+    next_path = _safe_next(request.values.get("next"), TEAM)
     error = None
     status = 200
     if request.method == "POST":
@@ -296,27 +308,25 @@ def login():
             _record_failure(ip)
             time.sleep(1)
             error, status = "That password is not right.", 401
-    response = Response(render_template("stock/login.html", error=error, next_path=next_path, version=asset_version()), status)
+    response = Response(render_template("stock/login.html", error=error, next_path=next_path, version=asset_version(), app="team"), status)
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Cache-Control"] = "no-store"
     return response
 
 
-@stock_bp.route("/stock/logout", methods=["POST"])
+@stock_bp.route(f"{TEAM}/logout", methods=["POST"])
 def logout():
     lock_owner(revoke=True)
     session.pop("stock_auth", None)
     return redirect(url_for("stock.login"))
 
 
-@stock_bp.route("/stock/unlock", methods=["GET", "POST"])
+@stock_bp.route(f"{MASTER}/unlock", methods=["GET", "POST"])
 @page_login_required
 def unlock():
     """The owner's password, for the dashboard on the laptop. The phone app
     unlocks Master through the API instead."""
-    next_path = request.values.get("next") or "/stock/dashboard"
-    if not next_path.startswith("/stock") or next_path.startswith("//"):
-        next_path = "/stock/dashboard"
+    next_path = _safe_next(request.values.get("next"), f"{MASTER}/dashboard")
     error, status = None, 200
     if request.method == "POST":
         error = _try_owner_password(request.form.get("password", ""))
@@ -326,7 +336,7 @@ def unlock():
     elif owner_setup() != "ready":
         error = _try_owner_password("")
     response = Response(render_template(
-        "stock/unlock.html", error=error, next_path=next_path, setup=owner_setup(), version=asset_version(),
+        "stock/unlock.html", error=error, next_path=next_path, setup=owner_setup(), version=asset_version(), app="master",
     ), status)
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Cache-Control"] = "no-store"
@@ -352,26 +362,36 @@ def _no_store(response: Response) -> Response:
     return response
 
 
-@stock_bp.route("/stock")
-@stock_bp.route("/stock/")
+@stock_bp.route(TEAM)
+@stock_bp.route(f"{TEAM}/")
 @page_login_required
 def app_shell():
-    return _no_store(Response(render_template("stock/app.html", version=asset_version())))
+    """Stock in and Sale, for everyone in the shop."""
+    return _no_store(Response(render_template("stock/app.html", version=asset_version(), app="team")))
 
 
-@stock_bp.route("/stock/print")
+@stock_bp.route(MASTER)
+@stock_bp.route(f"{MASTER}/")
+@page_login_required
+def master_shell():
+    """Master, for the owner, on a phone. It asks for the owner's password
+    itself; on a laptop the page moves on to the dashboard."""
+    return _no_store(Response(render_template("stock/app.html", version=asset_version(), app="master")))
+
+
+@stock_bp.route(f"{TEAM}/print")
 @page_login_required
 def print_station():
-    return _no_store(Response(render_template("stock/print.html", version=asset_version())))
+    return _no_store(Response(render_template("stock/print.html", version=asset_version(), app="team")))
 
 
-@stock_bp.route("/stock/dashboard")
+@stock_bp.route(f"{MASTER}/dashboard")
 @owner_page
 def dashboard():
-    return _no_store(Response(render_template("stock/dashboard.html", version=asset_version())))
+    return _no_store(Response(render_template("stock/dashboard.html", version=asset_version(), app="master")))
 
 
-@stock_bp.route("/stock/reports/<kind>-<int:year>-<int:month>.csv")
+@stock_bp.route(f"{MASTER}/reports/<kind>-<int:year>-<int:month>.csv")
 @owner_page
 def report_csv(kind, year, month):
     makers = {"sales": reports.sales_csv, "purchases": reports.purchases_csv}
@@ -387,22 +407,50 @@ def report_csv(kind, year, month):
     return response
 
 
-@stock_bp.route("/stock/sw.js")
-def service_worker():
-    body = render_template("stock/sw.js", version=asset_version())
+@stock_bp.route(f"{TEAM}/sw.js", defaults={"app": "team"})
+@stock_bp.route(f"{MASTER}/sw.js", defaults={"app": "master"})
+def service_worker(app):
+    base = MASTER if app == "master" else TEAM
+    body = render_template("stock/sw.js", version=asset_version(), base=base, app=app)
     response = Response(body, mimetype="application/javascript")
     response.headers["Cache-Control"] = "no-cache"
-    response.headers["Service-Worker-Allowed"] = "/stock"
+    response.headers["Service-Worker-Allowed"] = base
     return response
 
 
-@stock_bp.route("/stock/manifest.webmanifest")
-def manifest():
+@stock_bp.route("/stock/sw.js")
+def retired_service_worker():
+    """The app moved from /stock to /team and /master. Phones that saved the
+    old app fetch this on their next visit: it clears the old copy and steps
+    aside, so the page reloads from the server and is sent on."""
+    body = (
+        "// Rangoli: the app moved to /team and /master; this retires the old /stock copy.\n"
+        "self.addEventListener('install', () => self.skipWaiting());\n"
+        "self.addEventListener('activate', (event) => {\n"
+        "  event.waitUntil((async () => {\n"
+        "    const keys = await caches.keys();\n"
+        "    await Promise.all(keys.filter((k) => k.startsWith('rangoli-stock-')).map((k) => caches.delete(k)));\n"
+        "    await self.registration.unregister();\n"
+        "    const windows = await self.clients.matchAll({ type: 'window' });\n"
+        "    windows.forEach((w) => w.navigate(w.url));\n"
+        "  })());\n"
+        "});\n"
+    )
+    response = Response(body, mimetype="application/javascript")
+    response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
+@stock_bp.route(f"{TEAM}/manifest.webmanifest", defaults={"app": "team"})
+@stock_bp.route(f"{MASTER}/manifest.webmanifest", defaults={"app": "master"})
+def manifest(app):
+    base = MASTER if app == "master" else TEAM
+    name = APP_NAMES[app]
     return jsonify({
-        "name": "Rangoli Stock",
-        "short_name": "Rangoli Stock",
-        "start_url": "/stock",
-        "scope": "/stock",
+        "name": name,
+        "short_name": name,
+        "start_url": base,
+        "scope": base,
         "display": "standalone",
         "background_color": "#ffffff",
         "theme_color": "#ffffff",
@@ -414,7 +462,7 @@ def manifest():
     })
 
 
-@stock_bp.route("/stock/tag/<code>.svg")
+@stock_bp.route(f"{TEAM}/tag/<code>.svg")
 @page_login_required
 def tag_svg(code):
     pieces = stock._pieces_by_code([code])
@@ -424,6 +472,27 @@ def tag_svg(code):
     response = Response(label_svg(stock.label_dict(piece)), mimetype="image/svg+xml")
     response.headers["Cache-Control"] = "private, max-age=300"
     return response
+
+
+# ── the old /stock addresses ───────────────────────────────────────────
+_OLD_OWNER_PAGES = ("dashboard", "unlock", "reports/")
+
+
+@stock_bp.route("/stock/<path:rest>", methods=["GET", "POST"])
+def old_address(rest):
+    """Bookmarks, saved phone apps and bill links made before the move.
+    308 keeps the method and body, so a phone still running the old page
+    can send its waiting sales on."""
+    base = MASTER if rest.startswith(_OLD_OWNER_PAGES) else TEAM
+    target = f"{base}/{rest}" if rest else base
+    if request.query_string:
+        target += "?" + request.query_string.decode("latin-1")
+    return redirect(target, code=308)
+
+
+@stock_bp.route("/stock", methods=["GET", "POST"], strict_slashes=False)
+def old_home():
+    return old_address("")
 
 
 @stock_bp.route("/bill/<token>")
@@ -477,32 +546,32 @@ def _photo_from_request() -> bytes:
         raise StockError(str(exc))
 
 
-@stock_bp.route("/stock/api/sync")
+@stock_bp.route("/team/api/sync")
 @api
 def api_sync():
     return jsonify(stock.sync_payload(request.args.get("since")))
 
 
-@stock_bp.route("/stock/api/home")
+@stock_bp.route("/team/api/home")
 @api
 def api_home():
     return jsonify(stock.home_stats(owner=False))
 
 
-@stock_bp.route("/stock/api/sales/find")
+@stock_bp.route("/team/api/sales/find")
 @api
 def api_find_bills():
     # The Exchange screen: a scanned tag, bill number, WhatsApp number or name.
     return jsonify(bills=stock.find_bills(request.args.get("q", "")))
 
 
-@stock_bp.route("/stock/api/master")
+@stock_bp.route("/team/api/master")
 @owner_api
 def api_master():
     return jsonify(stock.home_stats(owner=True))
 
 
-@stock_bp.route("/stock/api/owner")
+@stock_bp.route("/team/api/owner")
 @api
 def api_owner():
     # ?touch=1: the owner is using Master on the phone without calling the
@@ -510,7 +579,7 @@ def api_owner():
     return jsonify(owner_status(touch=request.args.get("touch") == "1"))
 
 
-@stock_bp.route("/stock/api/owner/unlock", methods=["POST"])
+@stock_bp.route("/team/api/owner/unlock", methods=["POST"])
 @api
 def api_owner_unlock():
     error = _try_owner_password(_json().get("password", ""))
@@ -521,14 +590,14 @@ def api_owner_unlock():
     return jsonify(owner_status())
 
 
-@stock_bp.route("/stock/api/owner/lock", methods=["POST"])
+@stock_bp.route("/team/api/owner/lock", methods=["POST"])
 @api
 def api_owner_lock():
     lock_owner(revoke=True)
     return jsonify(owner_status())
 
 
-@stock_bp.route("/stock/api/ops", methods=["POST"])
+@stock_bp.route("/team/api/ops", methods=["POST"])
 @api
 def api_ops():
     ops = _json().get("ops")
@@ -551,7 +620,7 @@ def api_ops():
     return jsonify(results=results)
 
 
-@stock_bp.route("/stock/api/bills/read", methods=["POST"])
+@stock_bp.route("/team/api/bills/read", methods=["POST"])
 @api
 def api_read_bill():
     jpeg = _photo_from_request()
@@ -573,20 +642,22 @@ def api_read_bill():
     return jsonify(bill_id=bill.id, error=error, **result)
 
 
-@stock_bp.route("/stock/api/bills", methods=["POST"])
+@stock_bp.route("/team/api/bills", methods=["POST"])
 @api
 def api_save_bill():
     return jsonify(stock.save_bill(_json()))
 
 
-@stock_bp.route("/stock/api/locations", methods=["POST"])
+@stock_bp.route("/team/api/locations", methods=["GET", "POST"])
 @owner_api
 def api_add_location():
+    if request.method == "GET":
+        return jsonify(locations=stock.list_locations())
     data = _json()
     return jsonify(stock.add_location(data.get("name", ""), data.get("kind", "SHOP")))
 
 
-@stock_bp.route("/stock/api/exhibitions", methods=["GET", "POST"])
+@stock_bp.route("/team/api/exhibitions", methods=["GET", "POST"])
 @owner_api
 def api_exhibitions():
     if request.method == "POST":
@@ -601,19 +672,19 @@ def _exhibition(exhibition_id: int) -> Exhibition:
     return ex
 
 
-@stock_bp.route("/stock/api/exhibitions/<int:exhibition_id>")
+@stock_bp.route("/team/api/exhibitions/<int:exhibition_id>")
 @owner_api
 def api_exhibition(exhibition_id):
     return jsonify(stock.exhibition_summary(_exhibition(exhibition_id)))
 
 
-@stock_bp.route("/stock/api/exhibitions/<int:exhibition_id>/close", methods=["POST"])
+@stock_bp.route("/team/api/exhibitions/<int:exhibition_id>/close", methods=["POST"])
 @owner_api
 def api_close_exhibition(exhibition_id):
     return jsonify(stock.close_exhibition(_exhibition(exhibition_id)))
 
 
-@stock_bp.route("/stock/api/print-jobs", methods=["GET", "POST"])
+@stock_bp.route("/team/api/print-jobs", methods=["GET", "POST"])
 @api
 def api_print_jobs():
     if request.method == "POST":
@@ -621,7 +692,7 @@ def api_print_jobs():
     return jsonify(jobs=stock.pending_print_jobs())
 
 
-@stock_bp.route("/stock/api/print-jobs/<int:job_id>/done", methods=["POST"])
+@stock_bp.route("/team/api/print-jobs/<int:job_id>/done", methods=["POST"])
 @api
 def api_print_job_done(job_id):
     job = db.session.get(PrintJob, job_id)
@@ -630,13 +701,13 @@ def api_print_job_done(job_id):
     return jsonify(stock.finish_print_job(job))
 
 
-@stock_bp.route("/stock/api/printer")
+@stock_bp.route("/team/api/printer")
 @api
 def api_printer():
     return jsonify(stock.printer_status())
 
 
-@stock_bp.route("/stock/api/products/<dress_id>/photo", methods=["POST"])
+@stock_bp.route("/team/api/products/<dress_id>/photo", methods=["POST"])
 @api
 def api_product_photo(dress_id):
     product = Product.query.filter_by(dress_id=dress_id.strip().upper()).first()
@@ -646,7 +717,7 @@ def api_product_photo(dress_id):
     return jsonify(dress_id=product.dress_id, status=product.status, photo_url=image.url)
 
 
-@stock_bp.route("/stock/api/shop", methods=["GET", "POST"])
+@stock_bp.route("/team/api/shop", methods=["GET", "POST"])
 @api
 def api_shop():
     if request.method == "POST":
@@ -657,45 +728,45 @@ def api_shop():
 
 
 # ── owner's dashboard ──────────────────────────────────────────────────
-@stock_bp.route("/stock/api/reports/month")
+@stock_bp.route("/team/api/reports/month")
 @owner_api
 def api_report_month():
     return jsonify(reports.month_report(request.args.get("month")))
 
 
-@stock_bp.route("/stock/api/reports/costs", methods=["POST"])
+@stock_bp.route("/team/api/reports/costs", methods=["POST"])
 @owner_api
 def api_report_costs():
     return jsonify(reports.save_month_costs(_json()))
 
 
-@stock_bp.route("/stock/api/reports/pieces")
+@stock_bp.route("/team/api/reports/pieces")
 @owner_api
 def api_report_pieces():
     args = request.args
     return jsonify(reports.pieces_list(args.get("q", ""), args.get("status", ""), args.get("place", "")))
 
 
-@stock_bp.route("/stock/api/reports/suppliers")
+@stock_bp.route("/team/api/reports/suppliers")
 @owner_api
 def api_report_suppliers():
     return jsonify(suppliers=reports.supplier_table())
 
 
-@stock_bp.route("/stock/api/reports/exhibitions")
+@stock_bp.route("/team/api/reports/exhibitions")
 @owner_api
 def api_report_exhibitions():
     return jsonify(exhibitions=stock.list_exhibitions())
 
 
-@stock_bp.route("/stock/api/reports/customers")
+@stock_bp.route("/team/api/reports/customers")
 @owner_api
 def api_report_customers():
     return jsonify(reports.customers())
 
 
 # ── laptop: change a piece, put a design on the website, fix a sale ─────
-@stock_bp.route("/stock/api/pieces/<code>", methods=["GET", "POST"])
+@stock_bp.route("/team/api/pieces/<code>", methods=["GET", "POST"])
 @owner_api
 def api_piece(code):
     if request.method == "POST":
@@ -703,19 +774,19 @@ def api_piece(code):
     return jsonify(edits.piece_detail(code))
 
 
-@stock_bp.route("/stock/api/pieces/<code>/remove", methods=["POST"])
+@stock_bp.route("/team/api/pieces/<code>/remove", methods=["POST"])
 @owner_api
 def api_remove_piece(code):
     return jsonify(edits.remove_piece(code))
 
 
-@stock_bp.route("/stock/api/products/<dress_id>/website", methods=["POST"])
+@stock_bp.route("/team/api/products/<dress_id>/website", methods=["POST"])
 @owner_api
 def api_product_website(dress_id):
     return jsonify(edits.set_on_website(dress_id, bool(_json().get("on"))))
 
 
-@stock_bp.route("/stock/api/products/<dress_id>/photo", methods=["GET"])
+@stock_bp.route("/team/api/products/<dress_id>/photo", methods=["GET"])
 @api
 def api_product_photo_file(dress_id):
     """The design's photo for the app, even before it is on the website."""
@@ -736,25 +807,25 @@ def api_product_photo_file(dress_id):
     return response
 
 
-@stock_bp.route("/stock/api/sales")
+@stock_bp.route("/team/api/sales")
 @owner_api
 def api_sales():
     return jsonify(edits.sales_list(request.args.get("q", "")))
 
 
-@stock_bp.route("/stock/api/sales/<int:sale_id>")
+@stock_bp.route("/team/api/sales/<int:sale_id>")
 @owner_api
 def api_sale(sale_id):
     return jsonify(edits.sale_detail(sale_id))
 
 
-@stock_bp.route("/stock/api/sales/<int:sale_id>/fix", methods=["POST"])
+@stock_bp.route("/team/api/sales/<int:sale_id>/fix", methods=["POST"])
 @owner_api
 def api_fix_sale(sale_id):
     return jsonify(edits.fix_sale(sale_id, _json()))
 
 
-@stock_bp.route("/stock/api/sales/<int:sale_id>/cancel", methods=["POST"])
+@stock_bp.route("/team/api/sales/<int:sale_id>/cancel", methods=["POST"])
 @owner_api
 def api_cancel_sale(sale_id):
     return jsonify(edits.cancel_sale(sale_id))

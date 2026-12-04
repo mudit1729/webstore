@@ -193,9 +193,9 @@ def test_find_a_bill_by_tag_number_or_name(app):
     assert [i["code"] for i in on_swap["items"]] == [codes[2]]
 
     client = app.test_client()
-    assert client.get("/stock/api/sales/find?q=meera").status_code == 401
-    client.post("/stock/login", data={"password": PASSWORD})
-    answer = client.get("/stock/api/sales/find?q=" + codes[1])
+    assert client.get("/team/api/sales/find?q=meera").status_code == 401
+    client.post("/team/login", data={"password": PASSWORD})
+    answer = client.get("/team/api/sales/find?q=" + codes[1])
     assert answer.status_code == 200 and answer.json["bills"][0]["bill_no"] == bill["bill_no"]
     page = client.get("/bill/" + bill["bill_url"].rsplit("/", 1)[1]).text
     assert "+1 415 555 0123" in page

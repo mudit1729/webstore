@@ -129,7 +129,7 @@ code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .92em; 
 .title-tab:hover { color: var(--fg); }
 
 /* ── the view switcher: the one place colour fills ─────── */
-.views { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; padding: 3px; background: var(--tray); border-radius: var(--radius); }
+.views { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 2px; padding: 3px; background: var(--tray); border-radius: var(--radius); }
 .vtab {
   min-height: 40px; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 0 6px;
   font: 500 15px/20px var(--font-body); color: var(--muted); background: transparent; border: 0; border-radius: 9px; cursor: pointer;
@@ -448,6 +448,7 @@ div.list-row { cursor: default; }
 .dash-nav a[aria-current="page"] { background: var(--accent); color: var(--on-accent); font-weight: 600; }
 .month-pick { width: auto; min-height: 40px; padding-block: 6px; font-size: 15px; }
 .dash { padding-block: 28px 48px; display: flex; flex-direction: column; gap: 20px; }
+#stats-top { display: flex; flex-direction: column; gap: 20px; } /* Business stats: the month's figures above the bills */
 .dash-title { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 16px; }
 .dash-title h1 { font-size: 34px; line-height: 40px; font-weight: 600; letter-spacing: -0.015em; }
 
@@ -532,6 +533,9 @@ button.item-btn > svg { width: 16px; height: 16px; color: var(--muted); flex: no
 label.btn.disabled { opacity: .5; pointer-events: none; }
 
 /* One piece in Master */
+/* A line on a bill being fixed: its price, and taking it off. */
+.bill-line { display: flex; flex-direction: column; gap: 8px; }
+.bill-line .check { min-height: 48px; }
 details.card > summary { cursor: pointer; list-style-position: inside; }
 details.card[open] > summary { margin-bottom: 8px; }
 .kv { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }

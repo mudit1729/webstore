@@ -4,8 +4,9 @@
 <meta name="robots" content="noindex">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="Rangoli Stock">
-<link rel="manifest" href="/stock/manifest.webmanifest">
+{% set app_name = "Rangoli Master" if app == "master" else "Rangoli Team" %}
+<meta name="apple-mobile-web-app-title" content="{{ app_name }}">
+<link rel="manifest" href="{{ "/master" if app == "master" else "/team" }}/manifest.webmanifest">
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/static/stock/icon-180.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
