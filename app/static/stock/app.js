@@ -4,13 +4,13 @@
  *   Stock in (workers)  a supplier bill becomes pieces, and their tags print on
  *                     a Bluetooth label printer (bt-print.js).
  *   Sale (workers)    scan the tags, take payment, send the bill on WhatsApp.
- *   Master (owner)    inventory, exhibitions, stock counts and the figures,
+ *   Master (owner)    inventory, suppliers, customers, exhibitions and the figures,
  *                     behind a second, owner-only password that locks again
  *                     after 10 idle minutes or when the phone leaves Master.
  *
  * Plain JavaScript, no build step. The phone keeps its own copy of the stock
  * list (without costs), so scanning works with no signal. Every change (a
- * sale, pieces moved, a rack counted, tags printed) goes into an outbox with
+ * sale, pieces moved, tags printed) goes into an outbox with
  * its own reference and is sent when there is a connection; the server
  * applies each one once.
  */
@@ -86,7 +86,9 @@
     bluetooth: svg('<path d="M7 7l10 10-5 5V2l5 5L7 17"/>', 2),
     list: svg('<path d="M4 6h16M4 12h16M4 18h10"/>'),
     show: svg('<path d="M3 10l9-6 9 6M5 10v10h14V10M9 20v-5h6v5"/>'),
-    count: svg('<path d="M9 3h6v3H9zM7 4.5H5V21h14V4.5h-2M9 13l2 2 4-4"/>'),
+    truck: svg('<path d="M3 6h11v10H3zM14 9h4l3 3v4h-7"/><circle cx="7" cy="18" r="1.8"/><circle cx="17" cy="18" r="1.8"/>'),
+    people: svg('<circle cx="9" cy="8" r="3.2"/><path d="M3.5 19.5c.6-3.3 2.8-5 5.5-5s4.9 1.7 5.5 5M15.5 5.2a3 3 0 0 1 0 5.6M17.5 14.8c1.6.6 2.6 2.2 3 4.7"/>'),
+    sliders: svg('<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>'),
     chart: svg('<path d="M5 20V11M12 20V5M19 20v-7M3 20h18"/>'),
   };
 
@@ -107,7 +109,6 @@
     sales: store.get('sales', {}),          // op ref → saved sale (bill number, link)
     sell: store.get('sell', null) || freshSell(),
     exch: { ...freshExch(), ...(store.get('exch', null) || {}), loading: false, error: '' },
-    count: store.get('count', null),
     scan: store.get('scan', null),
     bill: store.get('bill', null),
     tags: store.get('tags', null),          // { codes, preview, stage: list | check | done, via }
@@ -457,7 +458,7 @@
   const ROUTE_VIEW = {
     record: 'record', tags: 'record', photos: 'record',
     sale: 'sale', exchange: 'sale',
-    master: 'master', inventory: 'master', exhibitions: 'master', scan: 'master', count: 'master', settings: 'master',
+    master: 'master', inventory: 'master', exhibitions: 'master', scan: 'master', settings: 'master',
   };
   const LEGACY = { home: null, sell: 'sale', add: 'record', more: 'settings' };
   const isRoute = (name) => name in ROUTE_VIEW || /^exhibition-\d+$/.test(name) || /^piece-[A-Za-z0-9-]+$/.test(name);
@@ -656,7 +657,7 @@
 
   // Which supplier the bill is from: the shop's own list, latest bill first,
   // with the name read from the photo picked already. Stock in doesn't ask
-  // where the pieces go; they start on the first rack and a count moves them.
+  // where the pieces go; they start on the first rack, and Inventory moves them.
   const sameName = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
   function supplierPicks(bill) {
     const typed = String(bill.supplier || '').trim();
@@ -1361,7 +1362,7 @@
       ${switcher('master')}
       <div class="lock-hero"><span class="lock-mark">${ICON.lock}</span>
         <h1 class="screen-title">Master is for the owner</h1>
-        <p class="muted">Inventory, exhibitions, stock counts and profit.</p></div>
+        <p class="muted">Inventory, suppliers, customers, exhibitions and business stats.</p></div>
       ${body}
       <p class="small muted center">Master locks again after 10 minutes without use, or as soon as this phone goes back to Stock in or Sale.</p>
     </section>`;
@@ -1374,10 +1375,10 @@
     const localStock = Object.values(S.pieces).filter((p) => p.st === 'IN_STOCK').length;
     const attention = [];
     ((m && m.attention) || []).forEach((a) => {
-      const target = { exhibition: `exhibition-${a.exhibition_id}`, missing: 'count' }[a.kind];
+      const target = { exhibition: `exhibition-${a.exhibition_id}` }[a.kind];
       const record = a.kind === 'tags' || a.kind === 'photo';
       attention.push(listRow({
-        act: target ? 'go' : null, to: target, href: a.kind === 'old' ? '/stock/dashboard#pieces' : null,
+        act: a.kind === 'missing' ? 'invMissing' : (target ? 'go' : null), to: target, href: a.kind === 'old' ? '/stock/dashboard#pieces' : null,
         title: a.title, detail: a.kind === 'photo' ? `${a.detail} · add photos in Stock in` : a.detail,
         dot: a.kind === 'missing' ? 'bad' : (record ? 'off' : 'warn'),
       }));
@@ -1397,16 +1398,13 @@
         <div><span class="eyebrow">In stock</span><span class="big">${(m ? m.in_stock : localStock).toLocaleString('en-IN')}</span>
           <span class="small">${m ? `pieces · ${inrShort(m.stock_cost_paise)} at cost` : 'pieces'}</span></div>
       </section>
-      <nav class="tiles" aria-label="Master tasks">
-        ${tile({ to: 'inventory' }, ICON.list, 'Inventory', 'Find any piece')}
+      <nav class="tiles" aria-label="Master">
+        ${tile({ to: 'inventory' }, ICON.list, 'Inventory', 'Find and change a piece')}
+        ${tile({ href: '/stock/dashboard#suppliers' }, ICON.truck, 'Suppliers', 'Their bills and pieces')}
+        ${tile({ href: '/stock/dashboard#customers' }, ICON.people, 'Customers', 'Who bought what')}
         ${tile({ to: 'exhibitions' }, ICON.show, 'Exhibitions', 'Pieces out and back')}
-        ${tile({ to: 'count' }, ICON.count, 'Count stock', 'Scan one rack')}
-        ${tile({ href: '/stock/dashboard' }, ICON.chart, 'Profit', 'Each month, on the laptop')}
-      </nav>
-      <nav class="links" aria-label="More">
-        <a href="/stock/dashboard#suppliers">Suppliers</a>
-        <a href="/stock/dashboard#customers">Customers</a>
-        <button type="button" data-act="go" data-to="settings">Settings</button>
+        ${tile({ href: '/stock/dashboard#overview' }, ICON.chart, 'Business stats', 'Profit and sales by month')}
+        ${tile({ to: 'settings' }, ICON.sliders, 'Settings', 'Racks and bill details')}
       </nav>
       ${attention.length ? `<section class="stack tight" aria-labelledby="attn"><h2 class="section-title" id="attn">Needs attention</h2><div class="list">${attention.join('')}</div></section>` : (m ? '' : '<p class="muted small">Loading…</p>')}
     </section>`;
@@ -1497,27 +1495,55 @@
     const w = p.website || {};
     const off = S.online ? '' : ' disabled';
     const busy = S.ui.webBusy ? ' disabled' : '';
-    const kv = (k, v) => (v ? `<div class="kv"><span class="small muted">${k}</span><span>${esc(v)}</span></div>` : '');
-    const place = p.status === 'IN_STOCK' ? p.place : p.status_label;
-    const sold = p.sold ? `${fmtDay(p.sold, { day: 'numeric', month: 'short', year: 'numeric' })}${p.sale && p.sale.bill_no ? ` · bill ${p.sale.bill_no}` : ''}` : '';
-    const came = p.received ? fmtDay(p.received, { day: 'numeric', month: 'short', year: 'numeric' }) : '';
-    const details = `<section class="card stack tight" aria-label="This piece">
-      <div class="kv-grid">${kv('Selling price', inr(p.price_paise))}${kv('Cost', inr(p.cost_paise))}
-      ${kv('Size', p.size ? sizeText(p.size).replace(/^Size /, '') : '')}${kv(p.status === 'IN_STOCK' ? 'Where it is' : 'Status', place)}
-      ${kv('Supplier', p.supplier)}${kv('Came in', came)}${kv('Sold', sold)}</div>
-      <p class="small muted">To change these, use the laptop.</p></section>`;
-    const photo = w.photo_url ? `<img src="${esc(w.photo_url)}" alt="Photo of ${esc(p.dress_id)}" style="width:100%;max-height:260px;object-fit:contain;border-radius:var(--radius-lg);background:var(--tray)">` : '';
+    const dress = esc(p.dress_id);
+    const pc = esc(p.code);
+    const longDay = (d) => fmtDay(d, { day: 'numeric', month: 'short', year: 'numeric' });
+
+    // Change this piece: what is typed stays (cur.draft) if the screen redraws.
+    const dr = cur.draft || {};
+    const val = (name, fallback) => esc(name in dr ? dr[name] : fallback);
+    const sold = p.status === 'SOLD';
+    const places = (p.places || []).slice();
+    if (p.location_id && !places.some((x) => String(x.id) === String(p.location_id))) {
+      places.unshift({ id: p.location_id, name: `${p.place || 'Where it was'} (closed)` });
+    }
+    const placeNow = val('location_id', p.location_id);
+    const statusNow = 'status' in dr ? dr.status : p.status;
+    const bill = p.supplier_bill;
+    const saving = S.ui.pieceBusy;
+    const soldLine = sold ? `Sold${p.sold ? ` on ${longDay(p.sold)}` : ''}${p.sale && p.sale.bill_no ? ` · bill ${esc(p.sale.bill_no)}` : ''}` : '';
+    const msg = cur.msg ? `<p class="small${cur.msg.bad ? ' error' : ''}" role="status">${esc(cur.msg.text)}</p>` : '';
+    const edit = `<form class="card stack" data-form="piece" data-code="${pc}" novalidate aria-label="Change this piece">
+      <h2 class="section-title">Change this piece</h2>
+      <label class="field"><span>Name</span><input type="text" name="title" value="${val('title', p.title)}" maxlength="255" autocomplete="off">
+        ${p.design_pieces > 1 ? `<span class="small muted">Changes the name of all ${count(p.design_pieces, 'piece')} of ${dress}.</span>` : ''}</label>
+      <div class="grid-2">
+        <label class="field"><span>Selling price (₹)</span><input type="number" name="price_inr" inputmode="numeric" min="1" step="1" value="${val('price_inr', p.price_paise / 100)}"></label>
+        <label class="field"><span>Cost (₹)</span><input type="number" name="cost_inr" inputmode="numeric" min="0" step="1" value="${val('cost_inr', p.cost_paise / 100)}"></label>
+        <label class="field"><span>Size</span><input type="text" name="size" value="${val('size', p.size || '')}" maxlength="20" autocomplete="off" autocapitalize="characters"></label>
+        <label class="field"><span>Came in</span><input type="date" name="received_on" value="${val('received_on', p.received || '')}"></label>
+      </div>
+      <label class="field"><span>Supplier</span><input type="text" name="supplier" list="piece-suppliers" value="${val('supplier', p.supplier || '')}" autocomplete="off"${bill ? '' : ' disabled'}>
+        <datalist id="piece-suppliers">${(p.suppliers || []).map((n) => `<option value="${esc(n)}"></option>`).join('')}</datalist>
+        ${bill && bill.pieces > 1 ? `<span class="small muted">Changes the supplier for all ${count(bill.pieces, 'piece')} on bill ${esc(bill.bill_no || '')}.</span>` : ''}</label>
+      ${sold ? `<div class="kv"><span class="small muted">Status</span><span>${soldLine}</span></div>` : `<div class="grid-2">
+        <label class="field"><span>Where it is</span><select name="location_id">${places.map((x) => `<option value="${esc(x.id)}"${String(x.id) === String(placeNow) ? ' selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>
+        <label class="field"><span>Status</span><select name="status">${[['IN_STOCK', 'In stock'], ['MISSING', 'Missing']].map(([v, label]) => `<option value="${v}"${statusNow === v ? ' selected' : ''}>${label}</option>`).join('')}</select></label>
+      </div>`}
+      ${msg}
+      <button class="btn btn-primary btn-block" type="submit"${S.online && !saving ? '' : ' disabled'}>${saving ? 'Saving…' : 'Save changes'}</button>
+      ${S.online ? '' : '<p class="small muted">Saving needs a connection.</p>'}
+    </form>`;
+
+    const photo = w.photo_url ? `<img src="${esc(w.photo_url)}" alt="Photo of ${dress}" style="width:100%;max-height:260px;object-fit:contain;border-radius:var(--radius-lg);background:var(--tray)">` : '';
     const stockNote = w.on && !w.in_stock ? ' None are in stock, so it shows as sold out.' : '';
     const note = cur.note ? `<p class="small">${esc(cur.note)}</p>` : '';
-    const dress = esc(p.dress_id);
     const photoBtn = `<label class="btn btn-block${S.online && !S.ui.webBusy ? '' : ' disabled'}">${ICON.camera}${w.has_photo ? 'Change the photo' : 'Take a photo'}
-      <input type="file" accept="image/*" capture="environment" data-file="web" data-dress="${dress}" data-code="${esc(p.code)}" hidden${off}${busy}></label>`;
+      <input type="file" accept="image/*" capture="environment" data-file="web" data-dress="${dress}" data-code="${pc}" hidden${off}${busy}></label>`;
     const toggle = w.on
-      ? `<button class="btn btn-block" data-act="webSet" data-dress="${dress}" data-code="${esc(p.code)}" data-on="0"${off}${busy}>Take off the website</button>`
-      : `<button class="btn btn-primary btn-block" data-act="webSet" data-dress="${dress}" data-code="${esc(p.code)}" data-on="1"${off}${busy}${w.has_photo ? '' : ' disabled'}>Put on the website</button>`;
-    return `<section class="screen">${switcher('master')}
-      ${topBar(p.code, { back, sub: esc(p.title) })}
-      <section class="card stack tight" aria-label="Website">
+      ? `<button class="btn btn-block" data-act="webSet" data-dress="${dress}" data-code="${pc}" data-on="0"${off}${busy}>Take off the website</button>`
+      : `<button class="btn btn-primary btn-block" data-act="webSet" data-dress="${dress}" data-code="${pc}" data-on="1"${off}${busy}${w.has_photo ? '' : ' disabled'}>Put on the website</button>`;
+    const website = `<section class="card stack tight" aria-label="Website">
         <h2 class="section-title">Website · ${dress}</h2>
         <p>${esc(w.label || '')}${stockNote}</p>
         ${note}
@@ -1526,9 +1552,106 @@
         ${S.online ? '' : '<p class="small muted">Needs a connection.</p>'}
         ${photoBtn}${toggle}
         ${w.on && w.page_url ? `<a class="btn btn-block" href="${esc(w.page_url)}" target="_blank" rel="noopener">See it on the website</a>` : ''}
-      </section>
-      ${details}
+      </section>`;
+
+    const tag = !sold && p.tag_printed
+      ? `<button class="btn btn-block" data-act="pieceReprint" data-code="${pc}"${S.online && !saving ? '' : ' disabled'}>${ICON.printer}Print a new tag</button>` : '';
+    const when = (at) => new Date(at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+    const hist = (p.history || []).length
+      ? `<details class="card" data-keep="pieceHist"${S.ui.pieceHist ? ' open' : ''}><summary class="section-title">What was changed · ${p.history.length}</summary>
+          <div class="list">${p.history.map((h) => `<div class="item"><span class="what"><span class="small muted">${esc(when(h.at))}</span>${(h.changes || []).map((c) => `<span>${esc(c)}</span>`).join('')}</span></div>`).join('')}</div></details>` : '';
+    const remove = !p.can_remove ? (p.why_not_remove && !sold ? `<p class="small muted">${esc(p.why_not_remove)}</p>` : '') : cur.ask
+      ? `<div class="confirm" role="alertdialog" aria-label="Remove this piece"><strong>Remove ${pc}?</strong>
+          <p class="small">Only for a piece added by mistake. It can't be undone.</p>
+          <div class="row"><button class="btn btn-danger btn-small" data-act="pieceRemove" data-code="${pc}"${off}>Remove this piece</button><button class="btn btn-small" data-act="pieceKeep" data-code="${pc}">Keep it</button></div></div>`
+      : `<button class="btn btn-quiet btn-block" data-act="pieceAsk" data-code="${pc}">Remove this piece</button>`;
+
+    return `<section class="screen">${switcher('master')}
+      ${topBar(p.code, { back, sub: esc(`${p.title}${p.size ? ` · ${sizeText(p.size)}` : ''} · ${p.status_label || STATUS_NAME[p.status] || ''}`) })}
+      ${edit}
+      ${website}
+      ${tag}
+      ${hist}
+      ${remove}
     </section>`;
+  }
+
+  function pieceChanges(form, p) {
+    const el = form.elements;
+    const out = {};
+    const text = (n) => el[n].value.trim().replace(/\s+/g, ' ');
+    if (text('title') !== p.title) out.title = text('title');
+    if (text('size').toUpperCase() !== (p.size || '').toUpperCase()) out.size = text('size');
+    const same = (n, paise) => el[n].value.trim() !== '' && Number(el[n].value) === paise / 100;
+    if (!same('price_inr', p.price_paise)) out.price_inr = el.price_inr.value.trim();
+    if (!same('cost_inr', p.cost_paise)) out.cost_inr = el.cost_inr.value.trim();
+    if (!el.supplier.disabled && text('supplier') !== (p.supplier || '')) out.supplier = text('supplier');
+    if (el.received_on.value && el.received_on.value !== (p.received || '')) out.received_on = el.received_on.value;
+    if (el.location_id && String(el.location_id.value) !== String(p.location_id)) out.location_id = el.location_id.value;
+    if (el.status && el.status.value !== p.status) out.status = el.status.value;
+    return out;
+  }
+
+  // Sends a change for one piece; the server answers with the piece as it now is.
+  async function postPiece(code, body, done) {
+    const cur = S.piece[code];
+    if (!cur || !cur.data) return false;
+    if (!S.online) { toast('This needs a connection.', true); return false; }
+    S.ui.pieceBusy = true;
+    cur.msg = null;
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    render();
+    let ok = false;
+    try {
+      const r = await api(`/stock/api/pieces/${encodeURIComponent(code)}`, { method: 'POST', json: body });
+      cur.data = r;
+      cur.draft = null;
+      cur.msg = { text: r.note || done };
+      ok = !r.note;
+      syncNow({ home: false }); // the phone's own list gets the new price, size and place
+    } catch (e) {
+      cur.msg = { text: e.message, bad: true };
+    }
+    S.ui.pieceBusy = false;
+    render();
+    return ok;
+  }
+
+  function savePiece(form) {
+    const code = form.dataset.code;
+    const cur = S.piece[code];
+    if (!cur || !cur.data || S.ui.pieceBusy) return;
+    const changes = pieceChanges(form, cur.data);
+    if (!Object.keys(changes).length) { cur.msg = { text: 'Nothing was changed.' }; render(); return; }
+    postPiece(code, changes, 'Saved.');
+  }
+
+  async function reprintPiece(code) {
+    const ok = await postPiece(code, { reprint_tag: true }, 'A new tag is waiting in Stock in, under Print tags.');
+    if (!ok || !S.pieces[code]) return;
+    if (!S.tags || S.tags.stage === 'done') S.tags = { codes: [], stage: 'list' };
+    if (!S.tags.codes.includes(code)) S.tags.codes.push(code);
+    S.tags.stage = 'list';
+    save('tags');
+  }
+
+  async function removePieceHere(code) {
+    if (!S.online) { toast('This needs a connection.', true); return; }
+    const cur = S.piece[code] || {};
+    try {
+      await api(`/stock/api/pieces/${encodeURIComponent(code)}/remove`, { method: 'POST', json: {} });
+      delete S.pieces[code];
+      save('pieces');
+      delete S.piece[code];
+      S.inv.data = null;
+      toast(`${code} is removed.`);
+      go('inventory');
+      syncNow({ home: false });
+    } catch (e) {
+      cur.ask = false;
+      cur.msg = { text: e.message, bad: true };
+      render();
+    }
   }
 
   async function webPhoto(dressId, code, file) {
@@ -1678,71 +1801,6 @@
     return `${code} scanned`;
   }
 
-  // ── Master: count stock ───────────────────────────────────────────────
-  SCREENS.count = () => {
-    const c = S.count;
-    if (S.ui.countDone) {
-      const r = S.ui.countDone;
-      return `<section class="screen">${switcher('master')}${topBar('Count stock', { back: 'master' })}
-        <div class="card stack done-card"><div class="done-mark">${ICON.check}</div><h2 class="mid">${esc(r.name)} counted</h2>
-        <p>${count(r.scanned, 'piece')} scanned${r.missing ? `, ${count(r.missing, 'piece')} marked missing` : ', nothing missing'}${r.moved ? `, ${r.moved} moved here` : ''}.</p>
-        <p class="small muted">A missing piece goes back in stock as soon as it is scanned anywhere.</p></div>
-        <div class="actions"><button class="btn btn-primary btn-block" data-act="countAnother">Count another rack</button>
-        <button class="btn btn-block" data-act="go" data-to="master">Back to Master</button></div></section>`;
-    }
-    if (!c) {
-      const places = shelfPlaces();
-      const missing = Object.values(S.pieces).filter((p) => p.st === 'MISSING');
-      return `<section class="screen">${switcher('master')}${topBar('Count stock', { back: 'master', sub: 'Scan every piece on one rack' })}
-        <div class="stack tight"><span class="section-title">Which rack?</span><div class="picks">
-        ${places.map((l) => {
-          const n = Object.values(S.pieces).filter((p) => p.l === l.id && p.st === 'IN_STOCK').length;
-          return `<button class="pick" data-act="startCount" data-id="${l.id}">${esc(l.name)} · ${n}</button>`;
-        }).join('')}</div></div>
-        ${missing.length ? alertBox('bad', `${count(missing.length, 'piece')} missing`, missing.slice(0, 12).map((p) => `${p.c} (${locName(p.l)})`).join(', ') + (missing.length > 12 ? ' …' : '')) : ''}
-        <p class="small muted">Counting each rack once a month gives the stock value that a true profit figure needs.</p></section>`;
-    }
-    const here = loc(c.location_id) || { name: 'this rack' };
-    const scanned = new Set(c.codes);
-    const expected = Object.values(S.pieces).filter((p) => p.l === c.location_id && p.st === 'IN_STOCK');
-    const found = expected.filter((p) => scanned.has(p.c));
-    const notFound = expected.filter((p) => !scanned.has(p.c));
-    const elsewhere = c.codes.map((code) => S.pieces[code]).filter((p) => p && p.st !== 'SOLD' && (p.l !== c.location_id || p.st !== 'IN_STOCK'));
-    const unknown = c.codes.filter((code) => !S.pieces[code]);
-    const sold = c.codes.map((code) => S.pieces[code]).filter((p) => p && p.st === 'SOLD');
-    const pct = expected.length ? Math.round((found.length / expected.length) * 100) : 100;
-    const pieceRow = (p, note) => `<div class="item"><span class="what"><span><span class="code">${esc(p.c)}</span> ${esc(p.t)}</span>
-      <span class="small muted">${note}</span></span><span class="price">${inr(p.p)}</span></div>`;
-    const confirm = S.ui.confirmCount ? `<div class="confirm"><strong>Finish the count of ${esc(here.name)}?</strong>
-      <p class="small">${notFound.length ? `${count(notFound.length, 'piece')} not found will be marked missing.` : 'Every expected piece was found.'}</p>
-      <div class="row"><button class="btn btn-primary btn-small" data-act="finishCount">Finish</button><button class="btn btn-small" data-act="keepCounting">Keep scanning</button></div></div>` : '';
-    return `<section class="screen">
-      ${switcher('master')}
-      ${topBar('Count stock', { back: 'master', sub: `Counting · ${esc(here.name)}` })}
-      ${scanBox('', true)}
-      <div class="card stack"><p><strong>${found.length} of ${expected.length}</strong> expected pieces scanned</p>
-        <div class="progress"><span style="width:${pct}%"></span></div></div>
-      ${notFound.length ? `<section class="stack tight"><h2 class="section-title">Not found yet · ${notFound.length}</h2><div class="list">
-        ${notFound.slice(0, 60).map((p) => pieceRow(p, p.s ? `Size ${esc(p.s)}` : '')).join('')}</div></section>` : ''}
-      ${elsewhere.length ? `<section class="stack tight"><h2 class="section-title">Found, but listed somewhere else</h2><div class="list">
-        ${elsewhere.map((p) => pieceRow(p, `${p.st === 'MISSING' ? 'Marked missing' : 'Listed at ' + esc(locName(p.l))} · moves here when you finish`)).join('')}</div></section>` : ''}
-      ${unknown.length || sold.length ? alertBox('bad', 'Check these', [...unknown.map((u) => `${u}: not in the stock list`), ...sold.map((p) => `${p.c}: already sold`)].join(' · ')) : ''}
-      <div class="sticky-foot">${confirm || '<button class="btn btn-primary btn-block btn-big" data-act="askFinishCount">Finish count</button>'}
-        <button class="btn btn-quiet" data-act="cancelCount">Stop without saving</button></div>
-    </section>`;
-  };
-
-  function countScan(code) {
-    if (S.count.codes.includes(code)) return fail(`${code} is already counted.`);
-    S.count.codes.push(code);
-    save('count');
-    const p = S.pieces[code];
-    const ok = p && p.st !== 'SOLD';
-    beep(!!ok);
-    render();
-    return ok ? `${code} counted` : `${code}: check this one`;
-  }
-
   // ── Master: settings ──────────────────────────────────────────────────
   SCREENS.settings = () => {
     const shop = S.shop || {};
@@ -1800,7 +1858,6 @@
 
   function dispatchScan(screen, code) {
     if (screen === 'sale') return addToSale(code);
-    if (screen === 'count' && S.count) return countScan(code);
     if (screen === 'scan' && S.scan) return scanForShow(code);
     if (screen === 'tags') return addTag(code);
     if (screen === 'record' && !S.bill && !S.ui.reading) { const r = addTag(code); go('tags'); return r; }
@@ -2207,23 +2264,11 @@
       } catch (e) { toast(e.message, true); }
     },
 
-    startCount: (d) => { S.count = { location_id: parseInt(d.id, 10), started_at: nowIso(), codes: [] }; S.ui.countDone = null; save('count'); render(); },
-    askFinishCount: () => { S.ui.confirmCount = true; render(); },
-    keepCounting: () => { S.ui.confirmCount = false; render(); },
-    cancelCount: () => {
-      if (S.count.codes.length && !S.ui.confirmCancelCount) { S.ui.confirmCancelCount = true; toast('Tap "Stop without saving" again to throw this count away.'); return; }
-      S.count = null; S.ui.confirmCancelCount = false; save('count'); render();
-    },
-    finishCount: () => {
-      const c = S.count;
-      const expected = Object.values(S.pieces).filter((p) => p.l === c.location_id && p.st === 'IN_STOCK');
-      const scanned = new Set(c.codes);
-      const moved = c.codes.filter((code) => S.pieces[code] && S.pieces[code].st !== 'SOLD' && (S.pieces[code].l !== c.location_id || S.pieces[code].st !== 'IN_STOCK')).length;
-      S.ui.countDone = { name: locName(c.location_id), scanned: c.codes.length, missing: expected.filter((p) => !scanned.has(p.c)).length, moved };
-      queue({ ref: newRef(), kind: 'count', at: nowIso(), started_at: c.started_at, location_id: c.location_id, codes: c.codes });
-      S.count = null; S.ui.confirmCount = false; save('count'); render();
-    },
-    countAnother: () => { S.ui.countDone = null; render(); },
+    pieceReprint: (d) => { reprintPiece(d.code); },
+    pieceAsk: (d) => { const cur = S.piece[d.code]; if (cur) { cur.ask = true; render(); } },
+    pieceKeep: (d) => { const cur = S.piece[d.code]; if (cur) { cur.ask = false; render(); } },
+    pieceRemove: (d) => { removePieceHere(d.code); },
+    invMissing: () => { S.inv.status = 'MISSING'; S.inv.q = ''; S.inv.data = null; go('inventory'); },
   };
 
   // Forms
@@ -2237,6 +2282,7 @@
       if (again) again.focus();
     },
     inv: () => { clearTimeout(invTimer); loadInventory(); },
+    piece: (form) => { savePiece(form); },
     unlock: async (form) => {
       const input = form.querySelector('input[name="password"]');
       const button = form.querySelector('button[type="submit"]');
@@ -2358,6 +2404,11 @@
   });
   document.addEventListener('input', (e) => {
     const el = e.target;
+    if (el.form && el.form.dataset.form === 'piece' && el.name) {
+      const cur = S.piece[el.form.dataset.code];
+      if (cur) (cur.draft || (cur.draft = {}))[el.name] = el.value;
+      return;
+    }
     if (el.id === 'inv-q') {
       S.inv.q = el.value;
       clearTimeout(invTimer);
@@ -2466,6 +2517,8 @@
     } else if (name === 'inventory') {
       loadInventory();
     } else if (name.startsWith('piece-')) {
+      const cur = S.piece[name.slice(6)];
+      if (cur) { cur.draft = null; cur.msg = null; cur.ask = false; }
       loadPiece(name.slice(6));
     } else if (name === 'master') {
       syncNow({ home: false });
@@ -2483,7 +2536,6 @@
       if (S.owner && S.owner.unlocked) lockOwner(true); // leaving Master locks it
     }
     S.ui.confirmClose = null;
-    S.ui.confirmCount = false;
     render();
     if (!S.online) return;
     if (view === 'master') { loadMasterData(name); return; }

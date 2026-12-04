@@ -299,7 +299,8 @@
     const remove = d.can_remove ? (pieceAsk
       ? `<div class="confirm" role="alertdialog" aria-label="Remove this piece"><strong>Remove ${esc(d.code)}?</strong><span class="small">Only for a piece added by mistake. It can't be undone.</span>
           <span class="row"><button class="btn btn-danger btn-small" type="button" data-act="removePiece" id="pc-remove-yes">Remove this piece</button><button class="btn btn-quiet btn-small" type="button" data-act="removeNo">Keep it</button></span></div>`
-      : `<div><button class="btn btn-danger btn-small" type="button" data-act="removeAsk">Remove this piece</button></div>`) : '';
+      : `<div><button class="btn btn-danger btn-small" type="button" data-act="removeAsk">Remove this piece</button></div>`)
+      : (d.why_not_remove && !sold ? `<p class="hint">${esc(d.why_not_remove)}</p>` : '');
     const photoBlock = w.photo_url
       ? `<img src="${esc(w.photo_url)}" alt="Photo of ${esc(d.title)}">`
       : '<div class="photo-none">No photo yet</div>';

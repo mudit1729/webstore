@@ -735,7 +735,7 @@ def test_routes_piece_and_website(app):
     assert r.json["website"]["status"] == "HIDDEN"
     # remove
     r = client.post(f"/stock/api/pieces/{b}/remove", headers=HEADERS)
-    assert r.status_code == 200 and r.json == {"removed": b, "dress_id": did}
+    assert r.status_code == 200 and r.json == {"removed": b, "dress_id": did, "bill_removed": False}
     assert client.get(f"/stock/api/pieces/{b}").status_code == 400
 
 
@@ -811,3 +811,49 @@ def test_remove_piece_clears_it_from_waiting_print_jobs(app):
     assert stock.PrintJob.query.get(shared).codes == [b]
     assert stock.PrintJob.query.get(alone) is None
     assert stock.PrintJob.query.get(printed).codes == [a, c]  # already printed: left as it was
+
+
+def test_remove_after_the_bill_was_cancelled(app):
+    a, b, c = pieces(3)
+    bill = sell([a, b], customer_name="Test")
+    sale = sale_of(bill)
+    d = edits.piece_detail(a)
+    assert d["can_remove"] is False and "is sold on bill" in d["why_not_remove"]
+    edits.cancel_sale(sale.id)
+    d = edits.piece_detail(a)
+    assert d["can_remove"] is True and d["why_not_remove"] == ""
+    result = edits.remove_piece(a)
+    assert result["removed"] == a and result["bill_removed"] is False
+    assert Piece.query.filter_by(code=a).first() is None
+    # the cancelled bill keeps its lines, without the piece
+    db.session.expire_all()
+    lines = SaleItem.query.filter_by(sale_id=sale.id).order_by(SaleItem.id).all()
+    assert [(i.code, i.piece_id is None) for i in lines] == [(a, True), (b, False)]
+    detail = edits.sale_detail(sale.id)
+    assert detail["cancelled"] and [i["code"] for i in detail["items"]] == [a, b]
+    page = app.test_client().get(f"/bill/{Sale.query.get(sale.id).view_token}")
+    assert page.status_code == 200 and a in page.get_data(as_text=True)
+    # a piece on a bill that stands still can't go
+    sell([c])
+    assert "is sold on bill" in error(edits.remove_piece, c)
+
+
+def test_remove_refused_when_a_real_bill_had_it(app):
+    a, b = pieces(2)
+    first = sell([a])
+    assert exchange(first["bill_no"], [a], [{"code": b}])["ok"]
+    d = edits.piece_detail(a)
+    assert d["status"] == "IN_STOCK" and d["can_remove"] is False
+    assert d["why_not_remove"] == f"{a} has been on bill {first['bill_no']}, so it can't be removed. Mark it missing instead."
+
+
+def test_removing_the_last_piece_of_a_supplier_bill_removes_the_bill(app):
+    a, b = pieces(2)
+    bill_id = piece(a).bill_id
+    assert edits.remove_piece(a)["bill_removed"] is False
+    assert SupplierBill.query.get(bill_id) is not None
+    assert edits.remove_piece(b)["bill_removed"] is True
+    assert SupplierBill.query.get(bill_id) is None
+    row = StockEdit.query.filter_by(kind="PIECE_REMOVED", code=b).one()
+    assert row.changes[1].startswith("Supplier bill B-") and row.changes[1].endswith("had no other pieces, so it was removed too")
+    assert "Manya Fashions" in row.changes[1]

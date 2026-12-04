@@ -115,7 +115,9 @@ class SaleItem(db.Model):
 
     id = db.Column(db.Integer, primary_key=True)
     sale_id = db.Column(db.Integer, db.ForeignKey("stock_sales.id", ondelete="CASCADE"), nullable=False, index=True)
-    piece_id = db.Column(db.Integer, db.ForeignKey("stock_pieces.id"), nullable=False, index=True)
+    # Empty only on a cancelled bill whose piece was removed afterwards; the
+    # line keeps its code, name, size and price.
+    piece_id = db.Column(db.Integer, db.ForeignKey("stock_pieces.id"), nullable=True, index=True)
     code = db.Column(db.String(20), nullable=False)
     description = db.Column(db.String(255), nullable=False, default="")
     hsn = db.Column(db.String(10), nullable=False, default="")

@@ -1410,7 +1410,7 @@ def home_stats(owner: bool = True) -> dict:
         attention.append({
             "kind": "missing",
             "title": f"{len(missing)} piece{'s' if len(missing) != 1 else ''} missing",
-            "detail": f"{codes}. Scanning one anywhere puts it back in stock.",
+            "detail": f"{codes}. Found one? Open it and set it back to In stock.",
             "codes": [p.code for p in missing[:50]],
         })
     untagged = (
