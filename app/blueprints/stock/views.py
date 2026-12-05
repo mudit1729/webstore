@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import io
 import os
 import secrets
 import time
@@ -28,8 +27,6 @@ from flask import (
     session,
     url_for,
 )
-from PIL import Image as PILImage
-from PIL import ImageOps
 from sqlalchemy.exc import DataError, IntegrityError
 from werkzeug.exceptions import RequestEntityTooLarge
 
@@ -47,7 +44,7 @@ from app.services import stock_returns as returns
 from app.services import site_stats
 from app.services import stock_service as stock
 from app.services.bill_reader import BillReadError, read_bill
-from app.services.image_service import validate_image
+from app.services.image_service import shop_photo
 from app.services.labels import format_inr, label_svg
 from app.services.stock_service import StockError
 
@@ -58,7 +55,6 @@ ASSETS = ("app.js", "app.css", "dashboard.js", "bt-print.js", "scan.js", "faceid
 TEAM = "/team"
 MASTER = "/master"
 APP_NAMES = {"team": "Rangoli Team", "master": "Rangoli Master"}
-MAX_PHOTO_SIDE = 2000
 LOCK_AFTER = 5
 LOCK_SECONDS = 15 * 60
 LOCK_TOTAL_AFTER = 30  # wrong tries from anyone, whatever address they claim
@@ -608,20 +604,8 @@ def _photo_from_request() -> bytes:
         raise StockError("That photo is too big to send. Take a new photo with the camera.") from None
     if upload is None:
         raise StockError("Add a photo.")
-    raw = upload.read()
     try:
-        image = PILImage.open(io.BytesIO(raw))
-        image = ImageOps.exif_transpose(image)  # phone photos are often stored sideways
-        image.thumbnail((MAX_PHOTO_SIDE, MAX_PHOTO_SIDE))
-        if image.mode not in ("RGB", "L"):
-            image = image.convert("RGB")
-        buffer = io.BytesIO()
-        image.save(buffer, format="JPEG", quality=88)
-        raw = buffer.getvalue()
-    except Exception:
-        raise StockError("That file is not a photo.") from None
-    try:
-        return validate_image(raw)
+        return shop_photo(upload.read())
     except ValueError as exc:
         raise StockError(str(exc)) from None
 

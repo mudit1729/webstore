@@ -1089,7 +1089,8 @@
     const list = need ? need.products : [];
     const lookup = S.ui.photoFor;
     const row = (dressId, title) => `<div class="item"><span class="what"><span class="code">${esc(dressId)}</span><span>${esc(title)}</span></span>
-      <label class="btn btn-small btn-primary">${ICON.camera}Photo<input type="file" accept="image/*" capture="environment" data-file="product" data-dress="${esc(dressId)}" hidden></label></div>`;
+      <label class="btn btn-small btn-primary">${ICON.camera}Take<input type="file" accept="image/*" capture="environment" data-file="product" data-dress="${esc(dressId)}" hidden></label>
+      <label class="btn btn-small">Choose<input type="file" accept="image/*" data-file="product" data-dress="${esc(dressId)}" hidden></label></div>`;
     return `<section class="screen">${switcher('record')}${topBar('Website photos', { back: 'record', sub: 'A design goes on the website with a photo and a printed tag' })}
       ${list.length ? `<section class="stack tight"><h2 class="section-title">Need a photo · ${list.length}</h2><div class="list">${list.map((p) => row(p.dress_id, p.title)).join('')}</div></section>`
         : '<p class="muted">Every design in stock has a photo.</p>'}
@@ -1997,8 +1998,12 @@
     const photo = w.photo_url ? `<img src="${esc(w.photo_url)}" alt="Photo of ${dress}" style="width:100%;max-height:260px;object-fit:contain;border-radius:var(--radius-lg);background:var(--tray)">` : '';
     const stockNote = w.on && !w.in_stock ? ' None are in stock, so it shows as sold out.' : '';
     const note = cur.note ? `<p class="small">${esc(cur.note)}</p>` : '';
-    const photoBtn = `<label class="btn btn-block${S.online && !S.ui.webBusy ? '' : ' disabled'}">${ICON.camera}${w.has_photo ? 'Change the photo' : 'Take a photo'}
-      <input type="file" accept="image/*" capture="environment" data-file="web" data-dress="${dress}" data-code="${pc}" hidden${off}${busy}></label>`;
+    // The camera, or a photo already on the phone (no capture: iPhone offers its Photos).
+    const photoDis = S.online && !S.ui.webBusy ? '' : ' disabled';
+    const photoInput = (camera) => `<input type="file" accept="image/*"${camera ? ' capture="environment"' : ''} data-file="web" data-dress="${dress}" data-code="${pc}" hidden${off}${busy}>`;
+    const photoBtn = `<div class="grid-2 btns">
+        <label class="btn${photoDis}">${ICON.camera}Take a photo${photoInput(true)}</label>
+        <label class="btn${photoDis}">Choose a photo${photoInput(false)}</label></div>`;
     const toggle = w.on
       ? `<button class="btn btn-block" data-act="webSet" data-dress="${dress}" data-code="${pc}" data-on="0"${off}${busy}>Take off the website</button>`
       : `<button class="btn btn-primary btn-block" data-act="webSet" data-dress="${dress}" data-code="${pc}" data-on="1"${off}${busy}${w.has_photo ? '' : ' disabled'}>Put on the website</button>`;

@@ -412,17 +412,21 @@ def test_return_numbers_are_taken_one_at_a_time_on_postgres(app, monkeypatch):
 # ── reports ───────────────────────────────────────────────────────────
 def test_reports_take_returns_into_account(app):
     month = today().strftime("%Y-%m")
+    # Steps back in time of up to an hour, kept inside today in India: just
+    # after midnight, a whole hour back would be yesterday (or last month).
+    since_midnight = stock.utcnow() - datetime.combine(today(), datetime.min.time(), tzinfo=stock.IST)
+    step = min(timedelta(hours=1), since_midnight / 3)
     a, b, c = pieces(3, bill_date=today().isoformat())
     kept = pieces(1, supplier="Kala Creations")[0]
     for code in (a, b, c, kept):
-        piece(code).received_at = stock.utcnow() - timedelta(hours=2)
+        piece(code).received_at = stock.utcnow() - 2 * step
     db.session.commit()
     first = reports.month_report(month)
     assert first["returned"] == {"returns": 0, "pieces": 0, "cost_paise": 0}
 
     ret = send([a, b])
     gone = db.session.get(SupplierReturn, ret["id"])
-    gone.returned_at = stock.utcnow() - timedelta(hours=1)
+    gone.returned_at = stock.utcnow() - step
     StockMove.query.filter_by(reason="TO_SUPPLIER").update({StockMove.at: gone.returned_at})
     db.session.commit()
     undone = send([c])
@@ -433,7 +437,7 @@ def test_reports_take_returns_into_account(app):
     assert after["gst"]["credit_paise"] == first["gst"]["credit_paise"] - 20_000  # 5% on ₹4,000 went back
     assert after["stock_end"]["pieces"] == first["stock_end"]["pieces"] - 2
     assert after["stock_end"]["cost_paise"] == first["stock_end"]["cost_paise"] - 400_000
-    between, now = reports._stock_at([stock.utcnow() - timedelta(minutes=90), stock.utcnow()])
+    between, now = reports._stock_at([stock.utcnow() - step * 3 / 2, stock.utcnow()])
     assert between["pieces"] == now["pieces"] + 2  # in stock until the day they went back
 
     rows = {r["name"]: r for r in reports.supplier_table()}

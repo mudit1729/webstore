@@ -1,10 +1,12 @@
 import io
 from PIL import Image as PILImage
+from PIL import ImageOps
 
 
 ALLOWED_CONTENT_TYPES = {"image/jpeg", "image/png", "image/webp"}
 MAX_FILE_SIZE = 10 * 1024 * 1024  # 10 MB
 MAX_IMAGE_PIXELS = 40_000_000  # prevent decompression-bomb style inputs
+MAX_PHOTO_SIDE = 2000  # longest side of a design's photo, as the shop keeps it
 
 
 def validate_image(image_bytes):
@@ -41,3 +43,21 @@ def validate_image(image_bytes):
     buffer = io.BytesIO()
     img.save(buffer, format="JPEG", quality=90)
     return buffer.getvalue()
+
+
+def shop_photo(image_bytes):
+    """A design's photo as the shop keeps it: upright (phones often store a photo
+    sideways, with a note in its EXIF), at most MAX_PHOTO_SIDE on its longest
+    side, then through validate_image. The phone app and AI agents (MCP) both
+    use it. ValueError, in words for the person, if it can't be used."""
+    try:
+        img = PILImage.open(io.BytesIO(image_bytes))
+        img = ImageOps.exif_transpose(img)
+        img.thumbnail((MAX_PHOTO_SIDE, MAX_PHOTO_SIDE))
+        if img.mode not in ("RGB", "L"):
+            img = img.convert("RGB")
+        buffer = io.BytesIO()
+        img.save(buffer, format="JPEG", quality=88)
+    except Exception:
+        raise ValueError("That file is not a photo.") from None
+    return validate_image(buffer.getvalue())

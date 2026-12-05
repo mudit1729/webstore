@@ -7,24 +7,33 @@ with admin_id 0 and the connecting app's name in the payload.
 """
 from __future__ import annotations
 
+import hashlib
 import re
+import secrets
+import time
 from collections import Counter
 from datetime import datetime, timezone
 from typing import Annotated, Any, Literal
 
+import anyio
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
+from starlette.datastructures import UploadFile
+from starlette.requests import Request
+from starlette.responses import JSONResponse
 
 from app.extensions import db
-from app.mcp_server.photos import PhotoError, decode_photo, fetch_photo
+from app.mcp_server.photos import PhotoError, decode_photo, fetch_photo, sanitise
 from app.models.audit_log import AuditLog
 from app.models.image import Image
 from app.models.product import Product
 from app.models.settings import Settings
 from app.models.variant import VariantOption
+from app.services import stock_service as stock
+from app.services.image_service import MAX_FILE_SIZE
 from app.services.product_service import generate_dress_id
 
 MCP_ADMIN_ID = 0  # audit_log.admin_id for changes made through MCP
@@ -32,17 +41,24 @@ MAX_PRICE_INR = 10_000_000
 MAX_LIST_ITEMS = 20
 STATUSES = ("PUBLISHED", "DRAFT", "HIDDEN", "SOLD_OUT")
 PUBLIC_STATUSES = ("PUBLISHED", "SOLD_OUT")
+UPLOAD_PATH = "/mcp/photo"  # + /<token>: where photo_upload_link's links point
+UPLOAD_LINKS = "mcp_photo_link:"  # Settings rows: one per link, keyed by the token's hash
+UPLOAD_SECONDS = 15 * 60
 
 SERVER_INSTRUCTIONS = """\
 This is the catalogue of Rangoli Boutique, a women's clothing boutique in Hyderabad run by Poonam Jain.
 Every product has a code like D-1019 that is also its web page: https://www.rangoli-boutique.com/d/D-1019.
+The shop's price tags carry piece codes like D-1019-2 (piece 2 of D-1019); every tool takes those too.
 Prices are whole rupees (INR), as shown to customers.
 
 Statuses: DRAFT (not on the website), PUBLISHED (on the website), HIDDEN (taken off the website),
 SOLD_OUT (still on the website, marked sold out).
 
 New products are always created as DRAFT. A product needs a photo before it can be PUBLISHED,
-so add one with set_product_photo (a public https link or base64 JPEG/PNG/WebP).
+so add one with set_product_photo (a public https link or base64 JPEG/PNG/WebP). For a photo you have
+as a file, call photo_upload_link and send the file to the link it gives.
+A design from the shop's stock that has a printed tag goes on the website as soon as it has a photo,
+just as when the photo is taken in the shop's app.
 Search before adding, so the same piece is not added twice. Ask the owner before publishing,
 changing prices or discarding drafts unless they asked for it."""
 
@@ -52,7 +68,7 @@ class VariantIn(BaseModel):
     value: Annotated[str, Field(min_length=1, max_length=100, description='Option value, e.g. "M" or "Free Size"')]
 
 
-DressId = Annotated[str, Field(description='Product code, e.g. "D-1019" (a bare "1019" also works)')]
+DressId = Annotated[str, Field(description='Product code, e.g. "D-1019". A tag code like "D-1019-2" or a bare "1019" also works.')]
 Title = Annotated[str, Field(min_length=1, max_length=255, description='Short name shown on the website, e.g. "Pink kurti with pant"')]
 PriceInr = Annotated[int, Field(ge=1, le=MAX_PRICE_INR, description="Selling price in whole rupees, as shown to customers")]
 
@@ -63,24 +79,23 @@ def _actor() -> str:
     return token.client_id if token else "local"
 
 
-def _audit(action: str, product: Product | None, **payload: Any) -> None:
+def _audit(action: str, product: Product | None, client: str | None = None, **payload: Any) -> None:
     db.session.add(
         AuditLog(
             admin_id=MCP_ADMIN_ID,
             action=action,
             product_id=product.id if product else None,
-            payload={"via": "mcp", "client": _actor(), **payload},
+            payload={"via": "mcp", "client": client or _actor(), **payload},
         )
     )
 
 
 def _normalise_dress_id(dress_id: str) -> str:
-    value = (dress_id or "").strip().upper()
-    if re.fullmatch(r"\d{1,8}", value):
-        value = f"D-{value}"
-    if not re.fullmatch(r"D-\d{1,8}", value):
-        raise ToolError(f'"{dress_id}" is not a product code. Codes look like D-1019.')
-    return value
+    """"D-1019", "1019" or a tag's "D-1019-2" (a piece of D-1019) -> "D-1019"."""
+    match = re.fullmatch(r"(?:D-)?(\d{1,8})(?:-\d{1,6})?", (dress_id or "").strip().upper())
+    if not match:
+        raise ToolError(f'"{dress_id}" is not a product code. Codes look like D-1019, or D-1019-2 on a tag.')
+    return f"D-{match.group(1)}"
 
 
 def _get_product(dress_id: str) -> Product:
@@ -180,6 +195,49 @@ def _attach_photo(product: Product, jpeg: bytes) -> Image:
     db.session.flush()
     image.url = f"/img/{image.id}"
     return image
+
+
+def _save_photo(product: Product, jpeg: bytes, client: str | None = None) -> None:
+    """Replace the product's photo. Like a photo taken in the shop's app, it
+    puts a draft design from the shop's stock with a printed tag on the website."""
+    _attach_photo(product, jpeg)
+    _audit("EDIT_METADATA", product, client=client, changes={"photo": "replaced"})
+    stock.publish_if_ready(product)
+    _touch(product)
+    db.session.commit()
+
+
+def _link_key(token: str) -> str:
+    return UPLOAD_LINKS + hashlib.sha256(token.encode()).hexdigest()
+
+
+def _new_upload_link(product: Product) -> str:
+    """A one-time token for sending this product's photo as a file. Only its
+    hash is kept; links over 15 minutes old are cleared as new ones are made."""
+    token = secrets.token_urlsafe(32)
+    now = int(time.time())
+    Settings.query.filter(
+        Settings.key.startswith(UPLOAD_LINKS, autoescape=True), Settings.value < str(now - UPLOAD_SECONDS)
+    ).delete(synchronize_session=False)
+    db.session.add(Settings(key=_link_key(token), value=f"{now} {product.id} {_actor()}"))
+    db.session.commit()
+    return token
+
+
+def _waiting_link(token: str) -> tuple[int, str] | None:
+    """(product id, app that asked) for a link that is still good, without using it up."""
+    value = db.session.query(Settings.value).filter_by(key=_link_key(token)).scalar()
+    if not value:
+        return None
+    issued, product_id, client = value.split(" ", 2)
+    if time.time() - int(issued) > UPLOAD_SECONDS:
+        return None
+    return int(product_id), client
+
+
+def _take_link(token: str) -> bool:
+    """Use the link up. Of two uploads to it at the same moment, only one deletes the row."""
+    return bool(Settings.query.filter_by(key=_link_key(token)).delete(synchronize_session=False))
 
 
 def _set_variants(product: Product, variants: list[VariantIn]) -> None:
@@ -364,20 +422,85 @@ def register_tools(mcp: MCPServer, flask_app) -> None:
         photo_url: Annotated[str | None, Field(description="Public https link to a JPEG, PNG or WebP photo")] = None,
         photo_base64: Annotated[str | None, Field(description="The photo as base64, if there is no link")] = None,
     ) -> dict[str, Any]:
-        """Replace the product's own photo (the one from the shop). The website shows an AI model photo first if the product has one."""
+        """Replace the product's own photo (the one from the shop). The website shows an AI model photo first if the product has one.
+        A draft design from the shop's stock with a printed tag goes on the website with it, as in the shop's app.
+        For a photo you have as a file, use photo_upload_link instead."""
         if not photo_url and not photo_base64:
             raise ToolError("Give photo_url or photo_base64.")
         jpeg = _load_photo(photo_url, photo_base64)
 
         def run():
             product = _get_product(dress_id)
-            _attach_photo(product, jpeg)
-            _audit("EDIT_METADATA", product, changes={"photo": "replaced"})
-            _touch(product)
-            db.session.commit()
+            _save_photo(product, jpeg)
             return _details(product, base_url)
 
         return in_app(run)
+
+    @mcp.tool(
+        title="Get a link to upload a photo file",
+        annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False),
+    )
+    def photo_upload_link(dress_id: DressId) -> dict[str, Any]:
+        """For a photo you have as a file (for example in Gemini CLI): a link to send it to, which then
+        works like set_product_photo. Send the file with: curl -F photo=@photo.jpg "<upload_url>".
+        The link works once, for 15 minutes."""
+
+        def run():
+            product = _get_product(dress_id)
+            url = f"{base_url}{UPLOAD_PATH}/{_new_upload_link(product)}"
+            return {
+                "dress_id": product.dress_id,
+                "upload_url": url,
+                "expires_in_minutes": UPLOAD_SECONDS // 60,
+                "how": f'curl -F photo=@photo.jpg "{url}"',
+            }
+
+        return in_app(run)
+
+    def _no(message: str, status: int) -> JSONResponse:
+        return JSONResponse({"error": message}, status_code=status)
+
+    @mcp.custom_route(UPLOAD_PATH + "/{token}", methods=["POST"], include_in_schema=False)
+    async def photo_upload(request: Request) -> JSONResponse:
+        """A photo sent to a link from photo_upload_link: a form file named "photo"
+        (curl -F photo=@photo.jpg) or the file itself as the body (curl --data-binary @photo.jpg)."""
+        token = request.path_params["token"]
+        link = await anyio.to_thread.run_sync(lambda: in_app(lambda: _waiting_link(token)))
+        if link is None:
+            return _no("This link has run out or was used already. Ask for a new one with photo_upload_link.", 404)
+        size = request.headers.get("content-length", "")
+        if not size.isdigit():
+            return _no('Send the photo as a file, e.g. curl -F photo=@photo.jpg "<link>".', 411)
+        if int(size) > MAX_FILE_SIZE + 64 * 1024:  # room for the form around the photo
+            return _no("The photo is larger than 10 MB.", 413)
+        if request.headers.get("content-type", "").startswith("multipart/form-data"):
+            async with request.form(max_files=1, max_fields=10) as form:
+                upload = form.get("photo")
+                raw = await upload.read() if isinstance(upload, UploadFile) else b""
+        else:
+            raw = await request.body()
+        if not raw:
+            return _no('Send the photo as a file named "photo", e.g. curl -F photo=@photo.jpg "<link>".', 400)
+        try:
+            jpeg = await anyio.to_thread.run_sync(sanitise, raw)
+        except PhotoError as exc:
+            return _no(str(exc), 400)
+        product_id, client = link
+
+        def save():
+            if not _take_link(token):
+                return None
+            product = db.session.get(Product, product_id)
+            if product is None:  # discarded since the link was made
+                db.session.commit()
+                return None
+            _save_photo(product, jpeg, client)
+            return _details(product, base_url)
+
+        saved = await anyio.to_thread.run_sync(lambda: in_app(save))
+        if saved is None:
+            return _no("This link has run out or was used already. Ask for a new one with photo_upload_link.", 404)
+        return JSONResponse(saved)
 
     @mcp.tool(
         title="Publish, hide or mark sold out",

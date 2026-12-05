@@ -3,7 +3,7 @@
 Agents pass either a public https URL (ChatGPT turns an uploaded file into a
 download link) or base64 bytes. Every photo goes through the same
 validate_image() as every other upload: size limits, real-image check, EXIF
-stripped, re-encoded as JPEG.
+stripped, re-encoded as JPEG, turned upright and shrunk like the phone app's photos.
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
-from app.services.image_service import ALLOWED_CONTENT_TYPES, MAX_FILE_SIZE, validate_image
+from app.services.image_service import ALLOWED_CONTENT_TYPES, MAX_FILE_SIZE, shop_photo, validate_image
 
 MAX_REDIRECTS = 3
 TIMEOUT_SECONDS = 15
@@ -71,7 +71,7 @@ def fetch_photo(url: str) -> bytes:
                             raise PhotoError("The photo is larger than 10 MB.")
         except httpx.HTTPError as exc:
             raise PhotoError(f"Could not download the photo: {exc.__class__.__name__}.") from exc
-        return _sanitise(bytes(data))
+        return sanitise(bytes(data))
     raise PhotoError("The photo URL redirected too many times.")
 
 
@@ -86,11 +86,14 @@ def decode_photo(encoded: str) -> bytes:
         raw = base64.b64decode(encoded, validate=False)
     except (binascii.Error, ValueError):
         raise PhotoError("photo_base64 is not valid base64.") from None
-    return _sanitise(raw)
+    return sanitise(raw)
 
 
-def _sanitise(raw: bytes) -> bytes:
+def sanitise(raw: bytes) -> bytes:
+    """Check the photo (size, a real image), then keep it as the phone app
+    does: upright and at most 2,000 pixels on its longest side."""
     try:
-        return validate_image(raw)
+        validate_image(raw)
+        return shop_photo(raw)
     except ValueError as exc:
         raise PhotoError(str(exc)) from exc

@@ -231,3 +231,16 @@ def test_decode_oversized_string_rejected_early(monkeypatch):
 
 def test_photo_error_is_a_value_error():
     assert issubclass(PhotoError, ValueError)
+
+
+def test_photos_come_out_upright_and_no_bigger_than_the_apps():
+    """Like the shop's app: a phone photo stored sideways (EXIF orientation 6)
+    is turned upright, and the longest side is cut to 2,000 pixels."""
+    img = PILImage.new("RGB", (3000, 1500), (9, 99, 199))
+    exif = img.getexif()
+    exif[0x0112] = 6  # "turn 90° clockwise to view"
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", exif=exif)
+    out = decode_photo(base64.b64encode(buf.getvalue()).decode())
+    assert is_jpeg(out, size=(1000, 2000))
+    assert not PILImage.open(io.BytesIO(out)).getexif()

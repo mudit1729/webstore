@@ -84,7 +84,7 @@ def test_lists_all_tools(server):
     names = {t.name for t in asyncio.run(go()).tools}
     assert names == {
         "search_products", "get_product", "add_product", "update_product",
-        "set_product_photo", "set_product_status", "discard_draft", "store_overview",
+        "set_product_photo", "photo_upload_link", "set_product_status", "discard_draft", "store_overview",
     }
 
 
@@ -208,7 +208,7 @@ def test_api_key_works_over_http(http):
     assert response.json()["result"]["serverInfo"]["name"] == "rangoli-boutique"
     tools = rpc(http, "tools/list", token=API_KEY, rid=2)
     assert tools.status_code == 200, tools.text
-    assert len(tools.json()["result"]["tools"]) == 8
+    assert len(tools.json()["result"]["tools"]) == 9
 
 
 def _register(http):
@@ -295,3 +295,134 @@ def test_oauth_deny(http):
 
 def test_tampered_consent_link(http):
     assert http.get("/mcp/authorize/confirm", params={"req": "forged"}).status_code == 400
+
+
+# ── photos for the shop's stock, and upload links for photo files ─────
+def _stock_design(mcp_app, tagged=True):
+    """A design from a supplier bill, like the shop's app makes, with its tags printed."""
+    from datetime import datetime, timezone
+
+    from app.models.stock import Piece
+    from app.services import stock_service as stock
+
+    with mcp_app.app_context():
+        stock.ensure_default_locations()
+        saved = stock.save_bill({
+            "supplier": "Link Fashions", "bill_no": secrets.token_hex(4), "bill_date": "2026-12-01", "total_inr": 2100,
+            "lines": [{"title": "Blue kurti", "hsn": "6206", "quantity": 2, "cost_inr": 1000, "gst_rate": 5, "price_inr": 2000, "sizes": {}}],
+        })
+        codes = saved["products"][0]["codes"]
+        if tagged:
+            for piece in Piece.query.filter(Piece.code.in_(codes)):
+                piece.tag_printed_at = datetime.now(timezone.utc)
+            db.session.commit()
+    return codes[0].rsplit("-", 1)[0], codes
+
+
+def _photo(size=(60, 80), colour=(30, 90, 160)):
+    buf = io.BytesIO()
+    PILImage.new("RGB", size, colour).save(buf, format="JPEG")
+    return buf.getvalue()
+
+
+def _stored_photo(mcp_app, code):
+    from app.models.image import Image
+    from app.models.product import Product
+
+    with mcp_app.app_context():
+        product = Product.query.filter_by(dress_id=code).one()
+        image = Image.query.filter_by(product_id=product.id, type="ORIGINAL").one()
+        return PILImage.open(io.BytesIO(image.image_data)).size, product.status
+
+
+def test_tag_codes_work_as_product_codes(server, mcp_app):
+    code, codes = _stock_design(mcp_app, tagged=False)
+    number = code.split("-")[1]
+    for given in (codes[1], codes[1].lower(), f"{number}-2", f" {code} "):
+        assert ok(call(server, "get_product", {"dress_id": given}))["dress_id"] == code
+    for bad in ("D-1019-", "D-1019-2-3", "D1019", "kurti"):
+        assert "D-1019-2 on a tag" in error_text(call(server, "get_product", {"dress_id": bad}))
+
+
+def test_a_photo_puts_a_tagged_stock_design_on_the_website_like_the_app(server, mcp_app):
+    code, codes = _stock_design(mcp_app)
+    done = ok(call(server, "set_product_photo", {"dress_id": codes[0], "photo_base64": base64.b64encode(_photo((3000, 1000))).decode()}))
+    assert done["dress_id"] == code and done["status"] == "PUBLISHED" and done["page_url"] == f"{BASE}/d/{code}"
+    assert _stored_photo(mcp_app, code) == ((2000, 667), "PUBLISHED")  # shrunk like the app's photos
+
+    untagged, _ = _stock_design(mcp_app, tagged=False)
+    assert ok(call(server, "set_product_photo", {"dress_id": untagged, "photo_base64": _photo_b64()}))["status"] == "DRAFT"
+
+
+def _link(server, code):
+    link = ok(call(server, "photo_upload_link", {"dress_id": code}))
+    assert link["upload_url"].startswith(f"{BASE}/mcp/photo/") and link["expires_in_minutes"] == 15
+    assert link["how"] == f'curl -F photo=@photo.jpg "{link["upload_url"]}"'
+    return link["upload_url"][len(BASE):]
+
+
+def test_upload_link_takes_a_photo_file_once(server, mcp_app, http):
+    code, codes = _stock_design(mcp_app)
+    path = _link(server, codes[1])
+    sent = http.post(path, files={"photo": ("photo.jpg", _photo(), "image/jpeg")})
+    assert sent.status_code == 200, sent.text
+    assert sent.json()["dress_id"] == code and sent.json()["status"] == "PUBLISHED" and sent.json()["has_photo"] is True
+    again = http.post(path, files={"photo": ("photo.jpg", _photo(), "image/jpeg")})
+    assert again.status_code == 404 and "photo_upload_link" in again.json()["error"]
+    with mcp_app.app_context():
+        audit = AuditLog.query.filter_by(action="EDIT_METADATA").order_by(AuditLog.id.desc()).first()
+        assert audit.payload["via"] == "mcp" and audit.payload["client"] == "local"
+
+    # The file itself as the body works too, and replaces the photo.
+    raw = http.post(_link(server, code), content=_photo((50, 40)), headers={"Content-Type": "image/jpeg"})
+    assert raw.status_code == 200, raw.text
+    assert _stored_photo(mcp_app, code) == ((50, 40), "PUBLISHED")
+
+
+def test_upload_link_refuses_what_it_cannot_use(server, mcp_app, http, monkeypatch):
+    from app.mcp_server import tools
+
+    code, _ = _stock_design(mcp_app)
+    path = _link(server, code)
+    assert http.post("/mcp/photo/made-up", content=_photo()).status_code == 404
+    no_length = http.post(path, content=iter([_photo()]))  # streamed, so no Content-Length
+    assert no_length.status_code == 411 and "curl -F" in no_length.json()["error"]
+    no_photo = http.post(path, files={"picture": ("photo.jpg", _photo(), "image/jpeg")})
+    assert no_photo.status_code == 400 and 'named "photo"' in no_photo.json()["error"]
+    assert http.post(path, content=b"").status_code == 400
+    not_image = http.post(path, files={"photo": ("photo.jpg", b"not an image", "image/jpeg")})
+    assert not_image.status_code == 400 and "Invalid image" in not_image.json()["error"]
+    monkeypatch.setattr(tools, "MAX_FILE_SIZE", 10)
+    too_big = http.post(path, content=b"x" * 70_000)
+    assert too_big.status_code == 413 and "10 MB" in too_big.json()["error"]
+    monkeypatch.undo()
+    # None of those used the link up.
+    assert http.post(path, files={"photo": ("photo.jpg", _photo(), "image/jpeg")}).status_code == 200
+
+
+def test_upload_link_runs_out_and_dies_with_its_product(server, mcp_app, http, monkeypatch):
+    from app.mcp_server import tools
+    from app.models.settings import Settings
+
+    code, _ = _stock_design(mcp_app)
+    old = _link(server, code)
+    with mcp_app.app_context():
+        for row in Settings.query.filter(Settings.key.startswith(tools.UPLOAD_LINKS)):
+            issued, rest = row.value.split(" ", 1)
+            row.value = f"{int(issued) - tools.UPLOAD_SECONDS - 1} {rest}"
+        db.session.commit()
+    assert http.post(old, content=_photo()).status_code == 404  # over 15 minutes old
+    _link(server, code)  # making a new link clears the old ones
+    with mcp_app.app_context():
+        assert Settings.query.filter(Settings.key.startswith(tools.UPLOAD_LINKS)).count() == 1
+
+    # Two uploads at the same moment: the one that doesn't get to use the link up is refused.
+    path = _link(server, code)
+    monkeypatch.setattr(tools, "_take_link", lambda token: False)
+    assert http.post(path, content=_photo()).status_code == 404
+    monkeypatch.undo()
+
+    draft = ok(call(server, "add_product", {"title": "Gone kurti", "price_inr": 900}))
+    gone = _link(server, draft["dress_id"])
+    ok(call(server, "discard_draft", {"dress_id": draft["dress_id"]}))
+    assert http.post(gone, content=_photo()).status_code == 404

@@ -662,7 +662,10 @@ def test_list_names_and_remove(app):
     # Removed already (say from the other phone): fine, and the list shows how things stand.
     gone = client.delete(f"/team/api/owner/passkeys/{phone.row['id']}", headers=HEADERS)
     assert gone.status_code == 200 and gone.json == left.json
-    assert client.delete("/team/api/owner/passkeys/99999999999999999999", headers=HEADERS).status_code in (400, 404)
+    # An id too big for the database is never a 500: SQLite can't hold the number
+    # (400/404); Postgres finds nothing to remove, which is fine like the case above (200).
+    huge = client.delete("/team/api/owner/passkeys/99999999999999999999", headers=HEADERS)
+    assert huge.status_code in (400, 404) or (huge.status_code == 200 and huge.json == left.json)
     for key in (second_phone, mac, other):
         client.delete(f"/team/api/owner/passkeys/{key.row['id']}", headers=HEADERS)
     lock(client)
