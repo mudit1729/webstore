@@ -42,7 +42,8 @@
   // Safari opens Face ID only straight from a tap, not after waiting for the
   // server. So the unlock challenge is fetched while the lock screen shows
   // (prepareUnlock), and setting up is two steps: the owner password, then a
-  // tap. The server keeps a challenge 5 minutes; this side uses one for 4.
+  // tap. The server keeps each challenge 5 minutes (several can wait at once,
+  // each good once); this side uses one for 4.
   const FRESH_MS = 4 * 60e3;
   const fresh = (got) => !!got && Date.now() - got.at < FRESH_MS;
   let unlockReady = null; // { options, at }
@@ -68,6 +69,9 @@
 
     // Unlock Master. Resolves with the server's answer, as for the password.
     async unlock(post) {
+      // A tap while that challenge is still on its way: wait for it, rather
+      // than ask for a second one and leave the first to land afterwards.
+      if (unlockFetch) await unlockFetch;
       let o = fresh(unlockReady) ? unlockReady.options : null;
       unlockReady = null; // a challenge works once
       if (!o) o = await post('/team/api/owner/faceid/options', {});

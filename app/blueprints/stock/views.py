@@ -232,10 +232,10 @@ def _setup_problem() -> str | None:
     return None
 
 
-def _unlock_owner(unlock_id: str | None = None) -> None:
+def _unlock_owner() -> None:
     """Open Master on this device, the same way for the password and Face ID."""
     session["stock_owner"] = _owner_fingerprint()
-    session["stock_owner_id"] = unlock_id or secrets.token_hex(12)
+    session["stock_owner_id"] = secrets.token_hex(12)
     session["stock_owner_until"] = time.time() + OWNER_IDLE_SECONDS
 
 
@@ -272,15 +272,14 @@ def _try_owner_faceid(credential) -> str | None:
     ip = _owner_ip()
     if _locked(ip):
         return TOO_MANY
-    challenge = passkeys.take_challenge(passkeys.UNLOCK)
-    if challenge is None:
+    # The challenge waits on the server and works once, so the same answer
+    # sent again (say with an old copy of the cookie) finds nothing.
+    try:
+        challenge = passkeys.take_challenge(passkeys.UNLOCK, credential)
+    except passkeys.TooLate:
         return "Face ID took too long. Try again."
-    # The cookie is the session, so an old copy still holds this challenge. The
-    # unlock is named after it: the same answer sent again gives the same
-    # unlock, and once that is locked it stays locked.
-    unlock_id = hashlib.sha256(challenge).hexdigest()[:24]
-    if not _revoked(unlock_id) and passkeys.check_unlock(_owner_fingerprint(), credential, challenge):
-        _unlock_owner(unlock_id)
+    if challenge is not None and passkeys.check_unlock(_owner_fingerprint(), credential, challenge):
+        _unlock_owner()
         return None
     _record_failure(ip)
     time.sleep(1)
@@ -697,7 +696,7 @@ def api_passkey_options():
     error = _check_owner_password(_json().get("password", ""))
     if error:
         return _owner_refused(error)
-    return jsonify(passkeys.setup_options(_owner_fingerprint()))
+    return jsonify(passkeys.setup_options(_owner_fingerprint(), session["stock_owner_id"]))
 
 
 @stock_bp.route("/team/api/owner/passkeys", methods=["GET", "POST"])
@@ -705,7 +704,9 @@ def api_passkey_options():
 def api_passkeys():
     if request.method == "POST":
         credential = _json().get("credential")
-        return jsonify(passkeys.save_passkey(_owner_fingerprint(), credential, request.headers.get("User-Agent", "")))
+        return jsonify(passkeys.save_passkey(
+            _owner_fingerprint(), credential, request.headers.get("User-Agent", ""), session["stock_owner_id"]
+        ))
     return _passkey_list()
 
 

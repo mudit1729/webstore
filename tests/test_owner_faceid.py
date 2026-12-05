@@ -16,12 +16,14 @@ import cbor2
 import pytest
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
+from webauthn.helpers import base64url_to_bytes
 
 from app import create_app
 from app.blueprints.stock import views
 from app.config import TestingConfig, config_map
 from app.extensions import db
 from app.models.passkey import OwnerPasskey
+from app.models.settings import Settings
 from app.services import owner_passkeys as passkeys
 
 PASSWORD = "shop-password-for-faceid-tests"
@@ -51,7 +53,7 @@ def app(tmp_path_factory):
 
 @pytest.fixture(autouse=True)
 def fresh(app, monkeypatch):
-    """No passkeys and no wrong tries left over from other tests, and no one-second waits."""
+    """No passkeys, challenges or wrong tries left over from other tests, and no one-second waits."""
     monkeypatch.setattr(views.time, "sleep", lambda seconds: None)
 
     def clear():
@@ -61,6 +63,7 @@ def fresh(app, monkeypatch):
                 views._total_failures[scope] = []
         with app.app_context():
             OwnerPasskey.query.delete()
+            Settings.query.filter(Settings.key.startswith(passkeys.CHALLENGES)).delete(synchronize_session=False)
             db.session.commit()
 
     clear()
@@ -153,6 +156,28 @@ def stored(app, key):
         return row
 
 
+def is_waiting(app, kind, options):
+    """Is the challenge in these options (what the browser was sent) waiting on the server?"""
+    key = passkeys._challenge_key(kind, base64url_to_bytes(options["challenge"]))
+    with app.app_context():
+        return db.session.get(Settings, key) is not None
+
+
+def waiting(app, kind):
+    """How many challenges of this kind wait on the server."""
+    with app.app_context():
+        return Settings.query.filter(Settings.key.startswith(kind + ":")).count()
+
+
+def age_challenges(app, seconds):
+    """Every waiting challenge, handed out `seconds` earlier."""
+    with app.app_context():
+        for row in Settings.query.filter(Settings.key.startswith(passkeys.CHALLENGES)).all():
+            issued, _, bound = row.value.partition(" ")
+            row.value = f"{int(issued) - seconds} {bound}"
+        db.session.commit()
+
+
 def fake_verify(monkeypatch, *, registration=None, authentication=None):
     """Swap the library's checks: a value to return, or an exception to raise."""
     def make(result):
@@ -193,8 +218,7 @@ def test_setting_up_listing_and_removing_need_master_unlocked(app):
         refused = getattr(client, method)(path, json={}, headers=HEADERS)
         assert refused.status_code == 403 and refused.json["error"] == "owner_locked", path
         assert refused.json["owner"]["unlocked"] is False
-    with client.session_transaction() as sess:
-        assert passkeys.SETUP not in sess  # no challenge handed out
+    assert waiting(app, passkeys.SETUP) == 0  # no challenge handed out
 
     # Writes need the app's header, and everything needs the shop sign-in.
     unlock(client)
@@ -215,8 +239,7 @@ def test_setting_up_needs_the_owner_password_again(app):
         assert refused.status_code == 400 and refused.json["error"] == "That is not the owner password.", sent
         assert refused.json["owner"]["unlocked"] is True  # Master stays open
     assert owner_tries() == 3  # wrong tries, like at the lock
-    with client.session_transaction() as sess:
-        assert passkeys.SETUP not in sess  # so step 2 can't happen
+    assert waiting(app, passkeys.SETUP) == 0  # so step 2 can't happen
     sneaky = client.post("/team/api/owner/passkeys", json={"credential": SoftPasskey().create({"challenge": "AAAA"})},
                          headers=HEADERS)
     assert sneaky.status_code == 400 and sneaky.json["error"] == "Setting up Face ID took too long. Try again."
@@ -243,8 +266,9 @@ def test_set_up_then_unlock_with_a_real_passkey(app):
         "userVerification": "required",
     }
     assert options["excludeCredentials"] == [] and options["attestation"] == "none"
+    assert is_waiting(app, passkeys.SETUP, options)
     with client.session_transaction() as sess:
-        assert sess[passkeys.SETUP][0] == options["challenge"]
+        assert not any(name.startswith(passkeys.CHALLENGES) for name in sess)  # not in the cookie
 
     key = SoftPasskey()
     saved = client.post("/team/api/owner/passkeys", headers={**HEADERS, "User-Agent": IPHONE},
@@ -253,8 +277,7 @@ def test_set_up_then_unlock_with_a_real_passkey(app):
     assert saved.json["name"] == "iPhone" and saved.json["last_used_at"] is None
     row = stored(app, key)
     assert row.transports == "hybrid,internal" and row.sign_count == 0  # only transports the browser knows
-    with client.session_transaction() as sess:
-        assert passkeys.SETUP not in sess
+    assert not is_waiting(app, passkeys.SETUP, options)
 
     # The same phone is left out of the next setup, so it can't be added twice.
     again = client.post("/team/api/owner/passkeys/options", json={"password": OWNER}, headers=HEADERS).json
@@ -268,11 +291,11 @@ def test_set_up_then_unlock_with_a_real_passkey(app):
     challenge = client.post("/team/api/owner/faceid/options", headers=HEADERS).json
     assert challenge["rpId"] == "localhost" and challenge["userVerification"] == "required"
     assert challenge["allowCredentials"] == [{"id": key.id, "type": "public-key", "transports": ["hybrid", "internal"]}]
-    with client.session_transaction() as sess:
-        assert sess[passkeys.UNLOCK][0] == challenge["challenge"]
+    assert is_waiting(app, passkeys.UNLOCK, challenge)
     opened = client.post("/team/api/owner/faceid", json={"credential": key.get(challenge)}, headers=HEADERS)
     assert opened.status_code == 200, opened.json
     assert opened.json["unlocked"] is True and opened.json["grant"] and opened.json["faceid"] is True
+    assert not is_waiting(app, passkeys.UNLOCK, challenge)
     assert client.get("/team/api/master").status_code == 200
     assert stored(app, key).last_used_at is not None
 
@@ -345,8 +368,9 @@ def test_faceid_gives_the_same_session_as_the_password(app):
 
 
 def test_a_replayed_faceid_answer_cannot_reopen_a_locked_master(app):
-    """The session is a cookie: a copy taken before unlocking still holds the
-    challenge. Sending the same answer with it again must not undo a lock."""
+    """The session is a cookie, and a copy can be sent again. The challenge
+    waits on the server and works once, so the same answer with an old copy
+    can't undo a lock."""
     client = signed_in(app)
     unlock(client)
     key = set_up(client)
@@ -365,53 +389,116 @@ def test_a_replayed_faceid_answer_cannot_reopen_a_locked_master(app):
 
 
 # ── challenges ─────────────────────────────────────────────────────────
-def test_challenges_are_used_once_and_last_five_minutes(app, monkeypatch):
+TOO_LONG = "Face ID took too long. Try again."
+SETUP_TOO_LONG = "Setting up Face ID took too long. Try again."
+
+
+def test_challenges_are_used_once_and_last_five_minutes(app):
     client = signed_in(app)
     unlock(client)
     key = set_up(client)
     lock(client)
 
-    # Used once: the same answer again finds no challenge waiting.
+    # Used once: the same answer again finds no challenge waiting, and is a wrong try.
     challenge = client.post("/team/api/owner/faceid/options", headers=HEADERS).json
     answer = {"credential": key.get(challenge)}
     assert client.post("/team/api/owner/faceid", json=answer, headers=HEADERS).status_code == 200
-    again = client.post("/team/api/owner/faceid", json=answer, headers=HEADERS)
-    assert again.status_code == 400 and again.json["error"] == "Face ID took too long. Try again."
-
-    # One at a time: asking again replaces the first.
     lock(client)
+    again = client.post("/team/api/owner/faceid", json=answer, headers=HEADERS)
+    assert again.status_code == 400 and again.json["error"] == FAILED
+    assert owner_tries() == 1
+
+    # Several wait at once (a tap while the lock screen's own request is still
+    # on its way), and each works once, whichever answer comes first.
     first = client.post("/team/api/owner/faceid/options", headers=HEADERS).json
     second = client.post("/team/api/owner/faceid/options", headers=HEADERS).json
-    old = client.post("/team/api/owner/faceid", json={"credential": key.get(first)}, headers=HEADERS)
-    assert old.status_code == 400 and old.json["error"] == FAILED
-    assert client.post("/team/api/owner/faceid", json={"credential": key.get(second)}, headers=HEADERS).status_code == 400
+    assert faceid_answer_ok(client, key, second)
+    lock(client)
+    assert faceid_answer_ok(client, key, first)
+    lock(client)
 
-    # Over five minutes old: refused, and gone.
+    # Over five minutes old: "too long", not a wrong try, and gone.
     challenge = client.post("/team/api/owner/faceid/options", headers=HEADERS).json
-    with client.session_transaction() as sess:
-        sess[passkeys.UNLOCK][1] -= passkeys.CHALLENGE_SECONDS + 1
+    age_challenges(app, passkeys.CHALLENGE_SECONDS + 1)
     late = client.post("/team/api/owner/faceid", json={"credential": key.get(challenge)}, headers=HEADERS)
-    assert late.json["error"] == "Face ID took too long. Try again."
-    with client.session_transaction() as sess:
-        assert passkeys.UNLOCK not in sess
-    assert owner_tries() == 1  # an answer to the wrong challenge is a wrong try; no challenge at all is not
+    assert late.status_code == 400 and late.json["error"] == TOO_LONG
+    assert not is_waiting(app, passkeys.UNLOCK, challenge)
+    assert owner_tries() == 1
 
-    # Setting up and unlocking keep their own challenges.
+    # Over an hour old: cleared away when the next one is handed out.
+    stale = client.post("/team/api/owner/faceid/options", headers=HEADERS).json
+    age_challenges(app, passkeys.KEEP_SECONDS + 1)
+    newer = client.post("/team/api/owner/faceid/options", headers=HEADERS).json
+    assert not is_waiting(app, passkeys.UNLOCK, stale) and is_waiting(app, passkeys.UNLOCK, newer)
+
+    # Setting up and unlocking keep their own challenges: one can't stand in for the other.
     unlock(client)
     setup = client.post("/team/api/owner/passkeys/options", json={"password": OWNER}, headers=HEADERS).json
     challenge = client.post("/team/api/owner/faceid/options", headers=HEADERS).json
     assert setup["challenge"] != challenge["challenge"]
-    assert faceid_answer_ok(client, key, challenge)
-    other = SoftPasskey()
-    assert client.post("/team/api/owner/passkeys", json={"credential": other.create(setup)},
+    crossed = client.post("/team/api/owner/passkeys", json={"credential": SoftPasskey().create(challenge)},
+                          headers=HEADERS)
+    assert crossed.status_code == 400 and crossed.json["error"] == SETUP_TOO_LONG
+    assert client.post("/team/api/owner/passkeys", json={"credential": SoftPasskey().create(setup)},
                        headers=HEADERS).status_code == 200
+    assert faceid_answer_ok(client, key, challenge)
+
     setup = client.post("/team/api/owner/passkeys/options", json={"password": OWNER}, headers=HEADERS).json
-    with client.session_transaction() as sess:
-        sess[passkeys.SETUP][1] -= passkeys.CHALLENGE_SECONDS + 1
+    age_challenges(app, passkeys.CHALLENGE_SECONDS + 1)
     late = client.post("/team/api/owner/passkeys", json={"credential": SoftPasskey().create(setup)}, headers=HEADERS)
-    assert late.status_code == 400 and late.json["error"] == "Setting up Face ID took too long. Try again."
+    assert late.status_code == 400 and late.json["error"] == SETUP_TOO_LONG
     nothing = client.post("/team/api/owner/passkeys", json={"credential": SoftPasskey().create(setup)}, headers=HEADERS)
-    assert nothing.json["error"] == "Setting up Face ID took too long. Try again."
+    assert nothing.json["error"] == SETUP_TOO_LONG
+    assert owner_tries() == 1
+
+
+def test_a_cookie_sent_back_by_another_request_keeps_the_challenge(app):
+    """The phone often has another request on its way (a sync, the lock) when
+    a challenge is handed out. That request's answer sends back the cookie it
+    went out with, so the challenge must not live in the cookie."""
+    client = signed_in(app)
+    unlock(client)
+    before = client.get_cookie("session").value
+    options = client.post("/team/api/owner/passkeys/options", json={"password": OWNER}, headers=HEADERS).json
+    client.set_cookie("session", before)  # the sync's answer lands last
+    key = SoftPasskey()
+    saved = client.post("/team/api/owner/passkeys", json={"credential": key.create(options)}, headers=HEADERS)
+    assert saved.status_code == 200, saved.json
+
+    lock(client)
+    before = client.get_cookie("session").value
+    challenge = client.post("/team/api/owner/faceid/options", headers=HEADERS).json
+    client.set_cookie("session", before)
+    opened = client.post("/team/api/owner/faceid", json={"credential": key.get(challenge)}, headers=HEADERS)
+    assert opened.status_code == 200 and opened.json["unlocked"] is True
+    assert owner_tries() == 0
+
+
+def test_a_setup_challenge_belongs_to_the_unlock_that_asked(app):
+    """Setting up needs the owner password; its challenge only works inside the
+    Master unlock that typed it."""
+    owner = signed_in(app)
+    unlock(owner)
+    options = owner.post("/team/api/owner/passkeys/options", json={"password": OWNER}, headers=HEADERS).json
+    with owner.session_transaction() as sess, app.app_context():
+        row = Settings.query.filter(Settings.key.startswith(passkeys.SETUP + ":")).one()
+        assert row.value.endswith(" " + sess["stock_owner_id"])
+
+    # Another device with Master open can't use it (and it is used up).
+    other = signed_in(app)
+    unlock(other)
+    taken = other.post("/team/api/owner/passkeys", json={"credential": SoftPasskey().create(options)}, headers=HEADERS)
+    assert taken.status_code == 400 and taken.json["error"] == SETUP_TOO_LONG
+    assert not is_waiting(app, passkeys.SETUP, options)
+
+    # Nor this device, once Master has locked and been opened again.
+    options = owner.post("/team/api/owner/passkeys/options", json={"password": OWNER}, headers=HEADERS).json
+    lock(owner)
+    unlock(owner)
+    again = owner.post("/team/api/owner/passkeys", json={"credential": SoftPasskey().create(options)}, headers=HEADERS)
+    assert again.status_code == 400 and again.json["error"] == SETUP_TOO_LONG
+    with app.app_context():
+        assert OwnerPasskey.query.count() == 0
 
 
 def faceid_answer_ok(client, key, challenge):
@@ -419,18 +506,24 @@ def faceid_answer_ok(client, key, challenge):
 
 
 # ── refusals and wrong tries ───────────────────────────────────────────
-@pytest.mark.parametrize("credential", [
-    {"id": "bm90LWEtcGFzc2tleQ", "rawId": "bm90LWEtcGFzc2tleQ", "type": "public-key"},  # not one of ours
-    {"id": ""}, {"rawId": "abc"}, "a string", ["a", "list"], None,
-])
-def test_an_unknown_passkey_is_refused_and_counts(app, monkeypatch, credential):
+@pytest.mark.parametrize("spoil", [
+    lambda answer: {**answer, "id": "bm90LWEtcGFzc2tleQ", "rawId": "bm90LWEtcGFzc2tleQ"},
+    lambda answer: {**answer, "id": ""},
+    lambda answer: {**answer, "id": 7},
+    lambda answer: {key: value for key, value in answer.items() if key != "response"},
+    lambda answer: {**answer, "response": {**answer["response"], "clientDataJSON": "bm90IGpzb24"}},
+    lambda answer: "a string",
+    lambda answer: ["a", "list"],
+    lambda answer: None,
+], ids=["not-ours", "no-id", "number-id", "no-response", "client-data-not-json", "string", "list", "none"])
+def test_an_unknown_passkey_is_refused_and_counts(app, monkeypatch, spoil):
     fake_verify(monkeypatch, authentication=SimpleNamespace(new_sign_count=1))  # would pass, if it were asked
     client = signed_in(app)
     unlock(client)
-    set_up(client)
+    key = set_up(client)
     lock(client)
-    client.post("/team/api/owner/faceid/options", headers=HEADERS)
-    refused = client.post("/team/api/owner/faceid", json={"credential": credential}, headers=HEADERS)
+    options = client.post("/team/api/owner/faceid/options", headers=HEADERS).json
+    refused = client.post("/team/api/owner/faceid", json={"credential": spoil(key.get(options))}, headers=HEADERS)
     assert refused.status_code == 400 and refused.json["error"] == FAILED
     assert owner_tries() == 1
 
@@ -573,14 +666,16 @@ def test_setup_failures_are_plain_words(app, monkeypatch):
     unlock(client)
     assert client.post("/team/api/owner/passkeys", data="not json", headers=HEADERS).json == {"error": "Send the details as JSON."}
 
-    client.post("/team/api/owner/passkeys/options", json={"password": OWNER}, headers=HEADERS)
-    broken = client.post("/team/api/owner/passkeys", json={"credential": {"id": 1}}, headers=HEADERS)  # the real check
+    options = client.post("/team/api/owner/passkeys/options", json={"password": OWNER}, headers=HEADERS).json
+    answer = SoftPasskey().create(options)
+    answer["response"]["attestationObject"] = b64(b"not an attestation")  # the real check refuses it
+    broken = client.post("/team/api/owner/passkeys", json={"credential": answer}, headers=HEADERS)
     assert broken.status_code == 400 and broken.json["error"].startswith("Face ID could not be set up.")
 
     fake_verify(monkeypatch, registration=SimpleNamespace(credential_id=b"same-passkey", credential_public_key=b"key", sign_count=0))
     for expected in (200, 400):
-        client.post("/team/api/owner/passkeys/options", json={"password": OWNER}, headers=HEADERS)
-        response = client.post("/team/api/owner/passkeys", json={"credential": {"id": "c2FtZS1wYXNza2V5"}}, headers=HEADERS)
+        options = client.post("/team/api/owner/passkeys/options", json={"password": OWNER}, headers=HEADERS).json
+        response = client.post("/team/api/owner/passkeys", json={"credential": SoftPasskey().create(options)}, headers=HEADERS)
         assert response.status_code == expected
     assert response.json == {"error": "Face ID is already set up on this device."}
     with app.app_context():

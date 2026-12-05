@@ -6,9 +6,11 @@ only counts while it was set up under today's owner password (`fingerprint`
 is views._owner_fingerprint()), so changing STOCK_OWNER_PASSWORD turns every
 Face ID set up before it off.
 
-Each challenge waits in the signed session cookie, one for setting up and one
-for unlocking, is used once and lasts 5 minutes. The lock itself (wrong tries,
-the session lines) stays in views.py.
+Each challenge waits on the server (a Settings row), is used once and lasts 5
+minutes. Not in the session cookie: every answer sends the cookie back as its
+request read it, so a sync already on its way would put back a cookie without
+the challenge. The lock itself (wrong tries, the session lines) stays in
+views.py.
 """
 from __future__ import annotations
 
@@ -19,7 +21,7 @@ import time
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
-from flask import current_app, session
+from flask import current_app
 from sqlalchemy.exc import IntegrityError
 from webauthn import (
     generate_authentication_options,
@@ -27,7 +29,7 @@ from webauthn import (
     verify_authentication_response,
     verify_registration_response,
 )
-from webauthn.helpers import base64url_to_bytes, bytes_to_base64url, options_to_json_dict
+from webauthn.helpers import base64url_to_bytes, bytes_to_base64url, options_to_json_dict, parse_client_data_json
 from webauthn.helpers.structs import (
     AuthenticatorAttachment,
     AuthenticatorSelectionCriteria,
@@ -39,11 +41,16 @@ from webauthn.helpers.structs import (
 
 from app.extensions import db
 from app.models.passkey import OwnerPasskey
+from app.models.settings import Settings
 from app.services.stock_service import StockError, iso
 
-SETUP = "stock_faceid_setup"
-UNLOCK = "stock_faceid_unlock"
+CHALLENGES = "stock_faceid_"  # the Settings keys of waiting challenges start so
+SETUP = CHALLENGES + "setup"
+UNLOCK = CHALLENGES + "unlock"
 CHALLENGE_SECONDS = 5 * 60
+# A late answer still finds its challenge for an hour, so it is told "too long"
+# instead of counting as a wrong try; then the row goes.
+KEEP_SECONDS = 60 * 60
 TRANSPORTS = {t.value for t in AuthenticatorTransport}
 # Checked in order: an iPhone also says "like Mac OS X", so it comes first. An
 # iPad's Safari usually says "Macintosh" and shows as a Mac.
@@ -73,19 +80,59 @@ def _user_handle() -> bytes:
     return hmac.new(key, b"stock-owner-passkey", hashlib.sha256).digest()[:16]
 
 
-# ── challenges, in the session ─────────────────────────────────────────
-def _new_challenge(kind: str) -> bytes:
+# ── challenges, waiting on the server ──────────────────────────────────
+class TooLate(Exception):
+    """The answer's challenge was handed out, but over 5 minutes ago."""
+
+
+def _challenge_key(kind: str, challenge: bytes) -> str:
+    return f"{kind}:{hashlib.sha256(challenge).hexdigest()}"
+
+
+def _new_challenge(kind: str, bound: str = "") -> bytes:
+    """A new challenge, waiting on the server. `bound` is the Master unlock it
+    belongs to (setting up), or nothing (unlocking: the owner's Face ID is
+    what counts). Several can wait at once, so two requests asking at the same
+    moment don't spoil each other."""
     challenge = secrets.token_bytes(32)
-    session[kind] = [bytes_to_base64url(challenge), time.time()]
+    now = int(time.time())
+    Settings.query.filter(
+        Settings.key.startswith(CHALLENGES, autoescape=True), Settings.value < str(now - KEEP_SECONDS)
+    ).delete(synchronize_session=False)
+    db.session.add(Settings(key=_challenge_key(kind, challenge), value=f"{now} {bound}"))
+    db.session.commit()
     return challenge
 
 
-def take_challenge(kind: str) -> bytes | None:
-    """The waiting challenge, once: None when there is none or it is over 5 minutes old."""
-    saved = session.pop(kind, None)
-    if not saved or time.time() - saved[1] > CHALLENGE_SECONDS:
+def _answered_challenge(credential) -> bytes | None:
+    """The challenge a browser's answer was made for, from its clientDataJSON.
+    It only finds the waiting challenge; py_webauthn then checks the answer
+    against that challenge."""
+    try:
+        return parse_client_data_json(base64url_to_bytes(credential["response"]["clientDataJSON"])).challenge
+    except Exception:  # not an answer at all
         return None
-    return base64url_to_bytes(saved[0])
+
+
+def take_challenge(kind: str, credential, bound: str = "") -> bytes | None:
+    """The waiting challenge this answer was made for, used up as it is taken.
+    None when there is none (never handed out, used already, or for another
+    unlock); TooLate when it is over 5 minutes old."""
+    challenge = _answered_challenge(credential)
+    if challenge is None:
+        return None
+    key = _challenge_key(kind, challenge)
+    saved = db.session.query(Settings.value).filter_by(key=key).scalar() or ""
+    # Deleting is what makes it work once: of two requests sending the same
+    # answer at the same moment, only one deletes the row.
+    taken = Settings.query.filter_by(key=key).delete(synchronize_session=False)
+    db.session.commit()
+    issued, _, saved_bound = saved.partition(" ")
+    if not taken or saved_bound != bound:
+        return None
+    if time.time() - int(issued) > CHALLENGE_SECONDS:
+        raise TooLate
+    return challenge
 
 
 # ── the passkeys ───────────────────────────────────────────────────────
@@ -127,7 +174,9 @@ def _transports(credential) -> str:
 
 
 # ── setting Face ID up (Master already unlocked) ───────────────────────
-def setup_options(fingerprint: str) -> dict:
+# `unlock_id` is this device's Master unlock (session["stock_owner_id"]): the
+# setup challenge only works inside the unlock that typed the password for it.
+def setup_options(fingerprint: str, unlock_id: str) -> dict:
     rp_id, _ = relying_party()
     options = generate_registration_options(
         rp_id=rp_id,
@@ -135,7 +184,7 @@ def setup_options(fingerprint: str) -> dict:
         user_id=_user_handle(),
         user_name="Rangoli Master",
         user_display_name="Rangoli Master",
-        challenge=_new_challenge(SETUP),
+        challenge=_new_challenge(SETUP, unlock_id),
         authenticator_selection=AuthenticatorSelectionCriteria(
             authenticator_attachment=AuthenticatorAttachment.PLATFORM,  # this phone's own Face ID
             resident_key=ResidentKeyRequirement.PREFERRED,
@@ -146,8 +195,11 @@ def setup_options(fingerprint: str) -> dict:
     return options_to_json_dict(options)
 
 
-def save_passkey(fingerprint: str, credential, user_agent: str) -> dict:
-    challenge = take_challenge(SETUP)
+def save_passkey(fingerprint: str, credential, user_agent: str, unlock_id: str) -> dict:
+    try:
+        challenge = take_challenge(SETUP, credential, unlock_id)
+    except TooLate:
+        challenge = None
     if challenge is None:
         raise StockError("Setting up Face ID took too long. Try again.")
     rp_id, origins = relying_party()
