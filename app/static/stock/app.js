@@ -916,7 +916,7 @@
       idle: st.name ? `${esc(st.name)} · not connected` : 'Not connected yet',
       connecting: 'Connecting…',
       connected: `${esc(st.name)} · connected by ${cable ? 'cable' : 'Bluetooth'}`,
-      printing: `Printing ${Math.min(st.done + 1, st.total)} of ${st.total}…`,
+      printing: st.stopping ? 'Stopping after this tag…' : `Printing ${Math.min(st.done + 1, st.total)} of ${st.total}…`,
       error: esc(st.error || 'Not connected'),
     }[st.status] || '';
     const dot = { connected: 'ok', printing: 'ok', connecting: 'warn', error: 'bad' }[st.status] || 'off';
@@ -986,6 +986,12 @@
     } else if (!RP.supported) {
       foot = `<button class="btn btn-block btn-big" data-act="tagsDone">Print them later</button>
         <span class="small muted center">They stay on the list of pieces without a printed tag.</span>`;
+    } else if (RP.state.status === 'printing') {
+      foot = `<button class="btn btn-block btn-big" data-act="stopPrint"${RP.state.stopping ? ' disabled' : ''}>${RP.state.stopping ? 'Stopping after this tag…' : `Stop printing · ${Math.min(RP.state.done + 1, RP.state.total)} of ${RP.state.total}`}</button>`;
+    } else if (tagsLeft(tags).length) {
+      const left = tagsLeft(tags).length;
+      foot = `<div class="grid-2"><button class="btn btn-primary btn-big" data-act="printLeft"${printing ? ' disabled' : ''}>${ICON.printer}Print the ${count(left, 'tag')} left</button>
+        <button class="btn btn-big" data-act="printTags"${printing ? ' disabled' : ''}>Print all ${n}</button></div>`;
     } else {
       foot = `<button class="btn btn-primary btn-block btn-big" data-act="printTags"${printing ? ' disabled' : ''}>${ICON.printer}${printing ? 'Printing…' : `Print ${count(n, 'tag')}`}</button>`;
     }
@@ -2742,17 +2748,27 @@
   }
 
   // ── printing tags ─────────────────────────────────────────────────────
-  async function printTags() {
+  // After a stop: the tags on the list not printed yet (codes added since count too).
+  const tagsLeft = (tags) => (tags && tags.printed ? tags.codes.filter((c) => !tags.printed.includes(c)) : []);
+
+  async function printTags(onlyLeft) {
     const tags = S.tags;
     if (!tags || !tags.codes.length) return;
-    const labels = tags.codes.map((c) => S.pieces[c]).filter(Boolean).map(labelFor);
-    if (labels.length < tags.codes.length) {
+    const codes = onlyLeft && tagsLeft(tags).length ? tagsLeft(tags) : tags.codes.slice();
+    const labels = codes.map((c) => S.pieces[c]).filter(Boolean).map(labelFor);
+    if (labels.length < codes.length) {
       toast('Some of these codes are not on this phone yet. Update the stock list, then print.', true);
       return;
     }
     try {
-      await RP.print(labels);
-      S.tags.stage = 'check';
+      const sent = await RP.print(labels);
+      if (sent < labels.length) {
+        tags.printed = (onlyLeft && tags.printed ? tags.printed : []).concat(codes.slice(0, sent));
+        toast(`Printing stopped. ${count(sent, 'tag')} printed, ${tagsLeft(tags).length} left.`);
+      } else {
+        delete tags.printed;
+        tags.stage = 'check';
+      }
       save('tags');
     } catch (e) {
       toast(e.message, true);
@@ -2937,7 +2953,9 @@
       save('tags');
       go('tags');
     },
-    printTags: () => printTags(),
+    printTags: () => printTags(false),
+    printLeft: () => printTags(true),
+    stopPrint: () => RP.stop(),
     tagsPrinted: () => {
       queue({ ref: newRef(), kind: 'tags', at: nowIso(), codes: S.tags.codes.slice() });
       S.tags.stage = 'done';

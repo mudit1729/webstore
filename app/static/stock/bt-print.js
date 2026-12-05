@@ -60,7 +60,7 @@
   // The remembered printer is on a cable when its id starts with 'usb:'.
   const usbSaved = () => String(settings.deviceId || '').startsWith('usb:') && !!settings.usb;
   const state = {
-    status: 'idle', name: settings.name || '', done: 0, total: 0, error: '',
+    status: 'idle', name: settings.name || '', done: 0, total: 0, error: '', stopping: false,
     via: usbSaved() ? 'usb' : settings.deviceId ? 'bluetooth' : '', // how the printer is reached
   };
   const listeners = new Set();
@@ -746,7 +746,16 @@
     }
   }
 
-  /** Print the tags one after another. Resolves with how many were sent. */
+  // Stop asked for: the tag going out now is finished (half a tag leaves a
+  // Phomemo printer waiting until it is switched off and on), then no more.
+  let stopAsked = false;
+  function stop() {
+    if (state.status !== 'printing' || stopAsked) return;
+    stopAsked = true;
+    set({ stopping: true });
+  }
+
+  /** Print the tags one after another. Resolves with how many were sent: fewer if stopped. */
   async function print(labels) {
     const onCable = usbSaved();
     const remembered = onCable ? usb : !!(device || (settings.deviceId && navigator.bluetooth && navigator.bluetooth.getDevices));
@@ -757,11 +766,12 @@
       if (!(await choose())) throw new Error('Choose the label printer first.');
     }
     const cable = !!usbLink;
-    set({ status: 'printing', done: 0, total: labels.length, error: '' });
+    stopAsked = false;
+    set({ status: 'printing', done: 0, total: labels.length, error: '', stopping: false });
     await fontsReady;
     try {
       const phomemo = language() === 'phomemo';
-      for (let i = 0; i < labels.length; i += 1) {
+      for (let i = 0; i < labels.length && !stopAsked; i += 1) {
         if (phomemo) await sendPhomemo(phomemoLabel(labels[i]));
         else await write(tsplLabel(labels[i]));
         set({ done: state.done + 1 });
@@ -771,8 +781,8 @@
         else if (i < labels.length - 1) await sleep(cable || withResponse ? 200 : 700);
       }
       await sleep(300);
-      set({ status: 'connected' });
-      return labels.length;
+      set({ status: 'connected', stopping: false });
+      return state.done;
     } catch (e) {
       const lost = cable ? !(usbDev && usbDev.opened) : !(device && device.gatt.connected);
       if (lost) { channel = null; if (cable) { usbDev = null; usbLink = null; } }
@@ -781,7 +791,7 @@
         : lost
           ? `The printer disconnected after ${state.done} of ${state.total} tags. Check it is on and close by, then print again.`
           : `The printer stopped after ${state.done} of ${state.total} tags. Print again.`;
-      set({ status: lost ? 'error' : 'connected', error: message });
+      set({ status: lost ? 'error' : 'connected', error: message, stopping: false });
       throw new Error(message);
     }
   }
@@ -810,6 +820,7 @@
     choose,
     reconnect,
     print,
+    stop,
     forget,
     connected: linked,
     tspl: tsplLabel,
