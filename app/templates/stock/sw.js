@@ -9,6 +9,7 @@ const SHELL = [
   '/static/stock/app.js?v={{ version }}',
   '/static/stock/bt-print.js?v={{ version }}',
   '/static/stock/scan.js?v={{ version }}',
+  '/static/stock/faceid.js?v={{ version }}',
   '/static/stock/icon-192.png',
   '/static/favicon.svg',
 ];

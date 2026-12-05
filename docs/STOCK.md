@@ -54,6 +54,17 @@ show only in Purchase and its Return tab.
 Counts and moves queued while Master was unlocked still save later (for example
 at a venue with no signal), for up to 7 days.
 
+**Face ID.** With Master open, **Settings → Face ID** sets it up on the owner's
+own phone (on a Mac it is Touch ID): it asks for the owner password once more,
+so a Master left open on the shop laptop is not enough, then a tap turns Face ID
+on. The lock screen then offers **Unlock with
+Face ID** above the password box; the password always works too. Face ID only
+opens Master, its failed checks count as wrong tries like a wrong password, and
+changing `STOCK_OWNER_PASSWORD` turns off every Face ID set up before. It needs
+`APP_URL` set to `https://www.rangoli-boutique.com`: it then works on www and
+the bare domain, not on the Railway address. Set it up only on the owner's own
+devices: anyone who can unlock that phone or laptop could open Master.
+
 The website follows the pieces: a design shows **Sold** when its last piece is
 sold, and its sizes are the sizes still in stock.
 

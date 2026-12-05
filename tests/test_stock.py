@@ -546,7 +546,7 @@ def test_master_needs_the_owner_password(app):
     login(client)
     headers = {"X-Stock-App": "1"}
     status = client.get("/team/api/owner").json
-    assert status == {"setup": "ready", "unlocked": False, "idle_minutes": 10}
+    assert status == {"setup": "ready", "unlocked": False, "idle_minutes": 10, "faceid": False}
     for path in ("/team/api/master", "/team/api/exhibitions", "/team/api/reports/pieces"):
         locked = client.get(path)
         assert locked.status_code == 403 and locked.json["error"] == "owner_locked", path

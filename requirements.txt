@@ -11,6 +11,12 @@ mcp==2.3.0
 # Barcodes on the stock tags (app/services/labels.py)
 python-barcode==0.15.1
 
+# Face ID / Touch ID for Master: passkeys (WebAuthn), app/services/owner_passkeys.py.
+# cbor2 and pyOpenSSL come with webauthn; cryptography and pyasn1 were already here.
+webauthn==3.0.1
+cbor2==6.3.0
+pyOpenSSL==26.5.1
+
 # Database
 Flask-SQLAlchemy==3.1.1
 Flask-Migrate==4.1.0

@@ -13,6 +13,7 @@
 .msg { font-weight: 500; }
 .msg.ok { color: var(--ok); }
 .msg.bad { color: var(--bad); }
+#faceid-msg:empty { display: none; }
 .confirm { padding: 14px 16px; border-radius: var(--radius); background: var(--bad-soft); display: flex; flex-direction: column; gap: 10px; }
 .linkbtn { background: none; border: 0; padding: 2px 0; font: inherit; color: var(--accent); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
 .linkbtn:focus-visible, tr[data-open]:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -64,6 +65,7 @@ tr[data-open]:hover td { background: var(--hover); }
   </div>
 </header>
 <main class="dash" id="view" aria-live="polite"><p class="boot">Loading…</p></main>
+<script src="/static/stock/faceid.js?v={{ version }}" defer></script>
 <script src="/static/stock/dashboard.js?v={{ version }}" defer></script>
 </body>
 </html>

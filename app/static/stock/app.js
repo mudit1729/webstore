@@ -7,8 +7,9 @@
  *   Sale              scan the tags, take payment, send the bill on WhatsApp.
  * Rangoli Master (/master), for the owner:
  *   inventory, suppliers, customers, exhibitions, the figures, the website's
- *   visitors and settings, behind a second, owner-only password that locks again after 10 idle
- *   minutes. On a laptop /master moves on to the bigger dashboard.
+ *   visitors and settings, behind a second, owner-only password (or Face ID, set
+ *   up in Settings; faceid.js) that locks again after 10 idle minutes. On a
+ *   laptop /master moves on to the bigger dashboard.
  *
  * Plain JavaScript, no build step. The phone keeps its own copy of the stock
  * list (without costs), so scanning works with no signal. Every change (a
@@ -23,6 +24,7 @@
   const BASE = '/' + APP;
 
   const RP = window.RangoliPrinter || { supported: false, state: { status: 'idle' }, settings: { dpi: 203 }, onChange: () => {} };
+  const FACE = window.RangoliFaceID || { supported: () => false };
 
   // ── storage ─────────────────────────────────────────────────────────
   const PREFIX = 'rs1:';
@@ -100,6 +102,7 @@
     sliders: svg('<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>'),
     chart: svg('<path d="M5 20V11M12 20V5M19 20v-7M3 20h18"/>'),
     globe: svg('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.4 2.5 3.6 5.5 3.6 9s-1.2 6.5-3.6 9c-2.4-2.5-3.6-5.5-3.6-9S9.6 5.5 12 3z"/>'),
+    face: svg('<path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M9 9.5v1M15 9.5v1M12 9.5v3.5h-1M9.5 16c1.4 1 3.6 1 5 0"/>'),
   };
 
   // ── state ───────────────────────────────────────────────────────────
@@ -129,7 +132,7 @@
     bill: store.get('bill', null),
     tags: store.get('tags', null),          // { codes, preview, stage: list | check | done, via }
     shop: store.get('shop', null),
-    owner: store.get('owner', null),        // { setup, unlocked, until, grant }
+    owner: store.get('owner', null),        // { setup, unlocked, until, grant, faceid }
     // The owner's figures stay in memory only, never on the phone's storage.
     master: null,
     exList: [],
@@ -185,15 +188,19 @@
     S.saleFix = {};
     S.sup = { data: null, error: '' };
     S.cust = { data: null, error: '' };
+    // Face ID: the devices set up, and setting it up on this one (faceIdSection).
+    S.keys = { list: null, error: '', step: '', stepError: '', ready: null };
   }
   resetOwnerViews();
 
   function setOwner(info) {
+    // faceid: whether Master has Face ID set up (the server's yes or no).
+    const faceid = info && 'faceid' in info ? !!info.faceid : !!(S.owner && S.owner.faceid);
     if (info && info.unlocked) {
-      S.owner = { setup: info.setup, unlocked: true, until: Date.now() + (info.idle_minutes || 10) * 60e3, grant: info.grant };
+      S.owner = { setup: info.setup, unlocked: true, until: Date.now() + (info.idle_minutes || 10) * 60e3, grant: info.grant, faceid };
       lastPing = Date.now();
     } else {
-      S.owner = { setup: (info && info.setup) || (S.owner && S.owner.setup) || null, unlocked: false };
+      S.owner = { setup: (info && info.setup) || (S.owner && S.owner.setup) || null, unlocked: false, faceid };
       forgetOwnerData();
     }
     save('owner');
@@ -1781,10 +1788,14 @@
     } else if (setup === 'same') {
       body = alertBox('bad', 'The owner password is the same as the shop password', 'Workers could open Master with it. Change STOCK_OWNER_PASSWORD on the server to a different password.');
     } else {
+      const face = !!(S.owner && S.owner.faceid) && FACE.supported();
+      if (face && S.online) primeFaceId();
       body = `<form class="card stack" data-form="unlock">
+        ${face ? `<button class="btn btn-primary btn-block btn-big" type="button" data-act="faceUnlock"${S.online ? '' : ' disabled'}>${ICON.face}Unlock with Face ID</button>
+          <p class="small muted center">or type the owner password</p>` : ''}
         <label class="field"><span>Owner password</span><input type="password" name="password" autocomplete="current-password" required></label>
         ${S.ui.ownerError ? `<p class="error" role="alert">${esc(S.ui.ownerError)}</p>` : ''}
-        <button class="btn btn-primary btn-block btn-big" type="submit"${S.online ? '' : ' disabled'}>Unlock Master</button>
+        <button class="btn${face ? '' : ' btn-primary'} btn-block btn-big" type="submit"${S.online ? '' : ' disabled'}>Unlock Master</button>
         ${S.online ? '' : '<p class="small muted">Unlocking needs a connection.</p>'}
       </form>`;
     }
@@ -2804,12 +2815,80 @@
         <p class="small"><strong>www.rangoli-boutique.com/master</strong> is this Master. On the shop laptop it opens with more room, with the same sections.</p>
         <p class="small"><strong>www.rangoli-boutique.com/team</strong> is Purchase and Sale, for everyone in the shop. It never shows Master.</p>
         <a class="btn" href="/team">Open Purchase and Sale</a></section>
+      ${faceIdSection()}
       <section class="stack tight"><h2 class="section-title">This phone</h2>
         <p class="small muted">Stock list updated ${S.since ? esc(fmtDay(S.since, { day: 'numeric', month: 'short' }) + ' ' + fmtTime(S.since)) : 'never'} · ${count(Object.keys(S.pieces).length, 'piece')} known · ${count(S.outbox.length, 'change')} waiting</p>
         <button class="btn" data-act="fullSync">Update the stock list now</button>
         <form method="post" action="/team/logout" data-form="logout"><button class="btn btn-quiet" type="submit">Sign out of this phone</button></form>
       </section></section>`;
   };
+
+  // Face ID: the phones (and laptops) where it opens Master. This phone
+  // remembers which one is its own.
+  function faceIdSection() {
+    const K = S.keys;
+    const mine = String(store.get('faceidMine', ''));
+    const day = (iso) => fmtDay(iso, { day: 'numeric', month: 'short', year: 'numeric' });
+    let list = '<p class="small muted">Loading…</p>';
+    if (K.error) list = `<p class="error" role="alert">${esc(K.error)}</p>`;
+    else if (K.list && !K.list.length) list = '<p class="small muted">Not set up on any phone yet.</p>';
+    else if (K.list) {
+      list = `<div class="list">${K.list.map((k) => `<div class="item"><span class="what">
+        <strong>${esc(k.name)}${String(k.id) === mine ? ' · this phone' : ''}</strong>
+        <span class="small muted">Set up ${esc(day(k.created_at))} · ${k.last_used_at ? `last used ${esc(day(k.last_used_at))}` : 'not used yet'}</span></span>
+        <button class="btn btn-small btn-quiet" data-act="faceRemove" data-id="${k.id}">Remove</button></div>`).join('')}</div>`;
+    }
+    const here = K.list && K.list.some((k) => String(k.id) === mine);
+    // Setting up: the owner password again (step 'password'), then a tap that
+    // opens Face ID (step 'ready').
+    const cancel = '<button class="btn btn-quiet" type="button" data-act="faceCancel">Cancel</button>';
+    let setup = '';
+    if (FACE.supported() && K.list && !here) {
+      if (K.step === 'password') {
+        setup = `<form class="card stack" data-form="faceStart">
+          <label class="field"><span>Owner password, to set up Face ID</span><input type="password" name="password" autocomplete="current-password" required></label>
+          ${K.stepError ? `<p class="error" role="alert">${esc(K.stepError)}</p>` : ''}
+          <div class="row"><button class="btn btn-primary" type="submit"${S.online ? '' : ' disabled'}>Continue</button>${cancel}</div></form>`;
+      } else if (K.step === 'ready') {
+        setup = `<div class="card stack"><p class="small">Now tap to turn on Face ID. The phone looks at your face once.</p>
+          <div class="row"><button class="btn btn-primary" data-act="faceSetup">${ICON.face}Turn on Face ID</button>${cancel}</div></div>`;
+      } else {
+        setup = `<button class="btn" data-act="faceAsk"${S.online ? '' : ' disabled'}>${ICON.face}Set up Face ID on this phone</button>
+          <p class="small muted">Only on your own phone: anyone who can unlock this phone could then open Master.</p>`;
+      }
+    }
+    return `<section class="stack tight" id="faceid" aria-labelledby="faceid-h"><h2 class="section-title" id="faceid-h">Face ID</h2>
+      ${list}${setup}
+      <p class="small muted">Face ID only opens Master. Changing the owner password turns Face ID off everywhere.</p></section>`;
+  }
+
+  // Redraws only this section, so a half-typed shop detail above stays.
+  function paintFaceIds() {
+    const box = document.getElementById('faceid');
+    if (box) box.outerHTML = faceIdSection();
+  }
+
+  function faceStep(step, stepError) {
+    S.keys.step = step;
+    S.keys.stepError = stepError || '';
+    if (step !== 'ready') S.keys.ready = null;
+    paintFaceIds();
+  }
+
+  function loadFaceIds() {
+    api('/team/api/owner/passkeys').then((d) => { S.keys.list = d.passkeys; S.keys.error = ''; paintFaceIds(); })
+      .catch((e) => { S.keys.error = e.message; paintFaceIds(); });
+  }
+
+  const postJSON = (path, json) => api(path, { method: 'POST', json });
+
+  // The lock screen fetches the Face ID challenge before the tap (faceid.js
+  // says why). After a refusal, not again for 30 seconds.
+  let facePrimeFailed = 0;
+  function primeFaceId() {
+    if (Date.now() - facePrimeFailed < 30e3) return;
+    FACE.prepareUnlock((path, json) => postJSON(path, json).catch((e) => { facePrimeFailed = Date.now(); throw e; }));
+  }
 
   // ── scanning ──────────────────────────────────────────────────────────
   function fail(message) {
@@ -3076,6 +3155,58 @@
     camera: () => openCamera(),
     dismiss: (d) => { S.notes = S.notes.filter((n) => n.id !== d.id); save('notes'); render(); },
     lockMaster: () => { lockOwner(true); render(); },
+    faceUnlock: async (d, el) => {
+      el.disabled = true;
+      try {
+        const info = await FACE.unlock(postJSON);
+        S.ui.ownerError = '';
+        setOwner(info);
+        render();
+        loadMasterData(route());
+      } catch (e) {
+        if (FACE.cancelled(e)) { render(); return; } // closed the Face ID sheet: the password box is there
+        S.ui.ownerError = e instanceof ApiError ? e.message : "Face ID didn't work. Use the owner password.";
+        render();
+        // Face ID may have been removed or turned off meanwhile: ask again whether to offer it.
+        if (e instanceof ApiError && e.status) api('/team/api/owner').then((info) => { if (!info.unlocked) { setOwner(info); render(); } }).catch(() => {});
+      }
+    },
+    faceAsk: () => {
+      faceStep('password');
+      const input = document.querySelector('#faceid input[name="password"]');
+      if (input) input.focus();
+    },
+    faceCancel: () => faceStep(''),
+    faceSetup: async (d, el) => {
+      if (!FACE.fresh(S.keys.ready)) { faceStep('password', 'That took too long. Type the owner password again.'); return; }
+      el.disabled = true;
+      try {
+        const key = await FACE.setup(postJSON, S.keys.ready);
+        store.set('faceidMine', key.id);
+        S.keys.list = [...(S.keys.list || []), key];
+        S.owner.faceid = true;
+        save('owner');
+        toast('Face ID is set up on this phone.');
+      } catch (e) {
+        // Closed the Face ID sheet: the button is still there to try again.
+        if (FACE.cancelled(e)) { el.disabled = false; return; }
+        toast(FACE.already(e) ? 'Face ID is already set up on this phone.' : e instanceof ApiError ? e.message : 'Face ID could not be set up on this phone.', true);
+      }
+      faceStep('');
+    },
+    faceRemove: async (d, el) => {
+      el.disabled = true;
+      try {
+        const res = await api(`/team/api/owner/passkeys/${encodeURIComponent(d.id)}`, { method: 'DELETE' });
+        S.keys.list = res.passkeys;
+        S.keys.error = '';
+        if (String(store.get('faceidMine', '')) === d.id) store.drop('faceidMine');
+        S.owner.faceid = res.passkeys.length > 0;
+        save('owner');
+        toast('Face ID removed.');
+      } catch (e) { toast(e.message, true); }
+      paintFaceIds();
+    },
 
     where: (d) => { S.sell.where = d.id ? parseInt(d.id, 10) : null; save('sell'); render(); },
     noShow: () => toast('No exhibition is open. The owner opens one in Master, under Exhibitions.'),
@@ -3370,6 +3501,17 @@
     saleFix: (form) => { saveBill(form); },
     piece: (form) => { savePiece(form); },
     supCode: (form) => { saveSupplierCode(form); },
+    // Setting up Face ID, step 1: the owner password again.
+    faceStart: async (form) => {
+      const input = form.querySelector('input[name="password"]');
+      form.querySelector('button[type="submit"]').disabled = true;
+      try {
+        S.keys.ready = await FACE.setupStart(postJSON, input.value);
+        faceStep('ready');
+      } catch (e) {
+        if (S.keys.step) faceStep('password', e.message); // a locked Master has already redrawn
+      }
+    },
     unlock: async (form) => {
       const input = form.querySelector('input[name="password"]');
       const button = form.querySelector('button[type="submit"]');
@@ -3659,6 +3801,7 @@
       api('/team/api/exhibitions').then((d) => { S.exList = d.exhibitions; if (!busyTyping()) render(); }).catch(() => {});
     } else if (name === 'settings') {
       api('/team/api/shop').then((d) => { S.shop = d; save('shop'); render(); }).catch(() => {});
+      loadFaceIds();
     } else if (name === 'inventory') {
       loadInventory();
     } else if (name.startsWith('piece-')) {

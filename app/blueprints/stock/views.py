@@ -3,7 +3,8 @@
 Pages and a small JSON API under /stock. The shop password (STOCK_PASSWORD)
 opens the workers' Purchase and Sale views. Master (inventory, exhibitions,
 counts, profit and GST) also needs the owner's password
-(STOCK_OWNER_PASSWORD) and locks again after 10 idle minutes. The customer's
+(STOCK_OWNER_PASSWORD), or Face ID set up while it was open, and locks again
+after 10 idle minutes. The customer's
 GST bill is public at /bill/<token>.
 """
 from __future__ import annotations
@@ -39,6 +40,7 @@ from app.models.image import Image as ProductImage
 from app.models.product import Product
 from app.models.settings import Settings
 from app.models.stock import Exhibition, Sale, SupplierBill
+from app.services import owner_passkeys as passkeys
 from app.services import stock_edits as edits
 from app.services import stock_reports as reports
 from app.services import stock_returns as returns
@@ -49,7 +51,7 @@ from app.services.image_service import validate_image
 from app.services.labels import format_inr, label_svg
 from app.services.stock_service import StockError
 
-ASSETS = ("app.js", "app.css", "dashboard.js", "bt-print.js", "scan.js")
+ASSETS = ("app.js", "app.css", "dashboard.js", "bt-print.js", "scan.js", "faceid.js")
 # The shop's app lives at /team (Purchase and Sale, for everyone) and the
 # owner's at /master (Master on a phone, the dashboard on a laptop). Both use
 # the API under /team/api. Old /stock addresses are sent on.
@@ -152,6 +154,10 @@ def lock_owner(revoke: bool = False) -> None:
             db.session.rollback()
 
 
+def _revoked(unlock_id) -> bool:
+    return db.session.get(Settings, REVOKED + str(unlock_id)[:40]) is not None
+
+
 def owner_unlocked(touch: bool = True) -> bool:
     """Is Master unlocked on this device? Each use keeps it open another 10
     minutes, except the dashboard's background refresh."""
@@ -160,7 +166,7 @@ def owner_unlocked(touch: bool = True) -> bool:
     if not hmac.compare_digest(str(session.get("stock_owner", "")), _owner_fingerprint()):
         return False
     unlock_id = session.get("stock_owner_id")
-    if not unlock_id or db.session.get(Settings, REVOKED + str(unlock_id)[:40]) is not None:
+    if not unlock_id or _revoked(unlock_id):
         lock_owner()
         return False
     until = session.get("stock_owner_until")
@@ -193,33 +199,92 @@ def grant_ok(grant) -> bool:
     return hmac.compare_digest(grant, _grant_for(int(issued)))
 
 
+def _faceid_offered() -> bool:
+    """Is Face ID set up for Master under today's owner password? Asked
+    before unlocking, so it is only ever yes or no."""
+    return owner_setup() == "ready" and passkeys.any_valid(_owner_fingerprint())
+
+
 def owner_status(touch: bool = False) -> dict:
     unlocked = owner_unlocked(touch=touch)
-    data = {"setup": owner_setup(), "unlocked": unlocked, "idle_minutes": OWNER_IDLE_SECONDS // 60}
+    data = {"setup": owner_setup(), "unlocked": unlocked, "idle_minutes": OWNER_IDLE_SECONDS // 60, "faceid": _faceid_offered()}
     if unlocked:
         data["until"] = session["stock_owner_until"]
         data["grant"] = _grant_for(int(time.time()))
     return data
 
 
-def _try_owner_password(password: str) -> str | None:
-    """Unlock Master. Returns an error message, or None when unlocked."""
+TOO_MANY = "Too many wrong tries. Wait 15 minutes, then try again."
+FACEID_FAILED = "Face ID didn't work. Use the owner password."
+
+
+def _owner_ip() -> str:
+    """The key for wrong owner tries: the password and Face ID share it."""
+    return "owner:" + (request.remote_addr or "unknown")
+
+
+def _setup_problem() -> str | None:
     setup = owner_setup()
     if setup == "missing":
         return "Master has no owner password yet. Set STOCK_OWNER_PASSWORD on the server first."
     if setup == "same":
         return "The owner password must be different from the shop password. Change STOCK_OWNER_PASSWORD on the server."
-    ip = "owner:" + (request.remote_addr or "unknown")
+    return None
+
+
+def _unlock_owner(unlock_id: str | None = None) -> None:
+    """Open Master on this device, the same way for the password and Face ID."""
+    session["stock_owner"] = _owner_fingerprint()
+    session["stock_owner_id"] = unlock_id or secrets.token_hex(12)
+    session["stock_owner_until"] = time.time() + OWNER_IDLE_SECONDS
+
+
+def _check_owner_password(password: str) -> str | None:
+    """None when this is the owner password, else what to say. A wrong one is
+    a wrong try."""
+    problem = _setup_problem()
+    if problem:
+        return problem
+    ip = _owner_ip()
     if _locked(ip):
-        return "Too many wrong tries. Wait 15 minutes, then try again."
+        return TOO_MANY
     if hmac.compare_digest(str(password or "").encode(), _owner_password().encode()):
-        session["stock_owner"] = _owner_fingerprint()
-        session["stock_owner_id"] = secrets.token_hex(12)
-        session["stock_owner_until"] = time.time() + OWNER_IDLE_SECONDS
         return None
     _record_failure(ip)
     time.sleep(1)
     return "That is not the owner password."
+
+
+def _try_owner_password(password: str) -> str | None:
+    """Unlock Master. Returns an error message, or None when unlocked."""
+    error = _check_owner_password(password)
+    if error is None:
+        _unlock_owner()
+    return error
+
+
+def _try_owner_faceid(credential) -> str | None:
+    """Unlock Master with a Face ID answer. Returns an error message, or None
+    when unlocked. A failed check is a wrong try, like a wrong password."""
+    problem = _setup_problem()
+    if problem:
+        return problem
+    ip = _owner_ip()
+    if _locked(ip):
+        return TOO_MANY
+    challenge = passkeys.take_challenge(passkeys.UNLOCK)
+    if challenge is None:
+        return "Face ID took too long. Try again."
+    # The cookie is the session, so an old copy still holds this challenge. The
+    # unlock is named after it: the same answer sent again gives the same
+    # unlock, and once that is locked it stays locked.
+    unlock_id = hashlib.sha256(challenge).hexdigest()[:24]
+    if not _revoked(unlock_id) and passkeys.check_unlock(_owner_fingerprint(), credential, challenge):
+        _unlock_owner(unlock_id)
+        return None
+    _record_failure(ip)
+    time.sleep(1)
+    return FACEID_FAILED
 
 
 def _safe_next(value, default: str) -> str:
@@ -340,6 +405,7 @@ def unlock():
         error = _try_owner_password("")
     response = Response(render_template(
         "stock/unlock.html", error=error, next_path=next_path, setup=owner_setup(), version=asset_version(), app="master",
+        faceid=_faceid_offered(),
     ), status)
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Cache-Control"] = "no-store"
@@ -581,15 +647,73 @@ def api_owner():
     return jsonify(owner_status(touch=request.args.get("touch") == "1"))
 
 
+def _owner_refused(error: str):
+    # Not 401: the app reads 401 as "signed out of the shop".
+    status = 429 if error == TOO_MANY else (409 if owner_setup() != "ready" else 400)
+    return jsonify(error=error, owner=owner_status()), status
+
+
 @stock_bp.route("/team/api/owner/unlock", methods=["POST"])
 @api
 def api_owner_unlock():
     error = _try_owner_password(_json().get("password", ""))
     if error:
-        # Not 401: the app reads 401 as "signed out of the shop".
-        status = 429 if error.startswith("Too many") else (409 if owner_setup() != "ready" else 400)
-        return jsonify(error=error, owner=owner_status()), status
+        return _owner_refused(error)
     return jsonify(owner_status())
+
+
+# ── Face ID (a passkey) for Master ─────────────────────────────────────
+@stock_bp.route("/team/api/owner/faceid/options", methods=["POST"])
+@api
+def api_owner_faceid_options():
+    """Unlocking with Face ID, step 1: what the phone asks Face ID to sign."""
+    error = _setup_problem() or (TOO_MANY if _locked(_owner_ip()) else None)
+    if error:
+        return _owner_refused(error)
+    return jsonify(passkeys.unlock_options(_owner_fingerprint()))
+
+
+@stock_bp.route("/team/api/owner/faceid", methods=["POST"])
+@api
+def api_owner_faceid():
+    """Step 2: Face ID's answer. Right, and Master opens as with the password."""
+    error = _try_owner_faceid(_json().get("credential"))
+    if error:
+        return _owner_refused(error)
+    return jsonify(owner_status())
+
+
+def _passkey_list():
+    return jsonify(passkeys=[passkeys.as_dict(p) for p in passkeys.valid_passkeys(_owner_fingerprint())])
+
+
+@stock_bp.route("/team/api/owner/passkeys/options", methods=["POST"])
+@owner_api
+def api_passkey_options():
+    """Setting Face ID up on this device, step 1 (Master is open). It needs
+    the owner password again: Master left open on the shop laptop must not be
+    enough to add a Face ID that keeps opening it. The setup challenge is only
+    made after that, so step 2 needs it too."""
+    error = _check_owner_password(_json().get("password", ""))
+    if error:
+        return _owner_refused(error)
+    return jsonify(passkeys.setup_options(_owner_fingerprint()))
+
+
+@stock_bp.route("/team/api/owner/passkeys", methods=["GET", "POST"])
+@owner_api
+def api_passkeys():
+    if request.method == "POST":
+        credential = _json().get("credential")
+        return jsonify(passkeys.save_passkey(_owner_fingerprint(), credential, request.headers.get("User-Agent", "")))
+    return _passkey_list()
+
+
+@stock_bp.route("/team/api/owner/passkeys/<int:passkey_id>", methods=["DELETE"])
+@owner_api
+def api_remove_passkey(passkey_id):
+    passkeys.remove_passkey(passkey_id)
+    return _passkey_list()
 
 
 @stock_bp.route("/team/api/owner/lock", methods=["POST"])

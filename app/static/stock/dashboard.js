@@ -42,12 +42,14 @@
   const STATUS = { IN_STOCK: 'In stock', SOLD: 'Sold', MISSING: 'Missing', RETURNED: 'Returned' };
 
   // background: a refresh nobody asked for, which doesn't keep Master unlocked.
-  async function api(path, body, background) {
+  // method: only for DELETE; otherwise a body means POST.
+  async function api(path, body, background, method) {
     const form = typeof FormData !== 'undefined' && body instanceof FormData;
     const headers = body ? (form ? { 'X-Stock-App': '1' } : { 'X-Stock-App': '1', 'Content-Type': 'application/json' }) : {};
     if (background) headers['X-Stock-Background'] = '1';
+    if (method) headers['X-Stock-App'] = '1';
     const res = await fetch(path, {
-      method: body ? 'POST' : 'GET',
+      method: method || (body ? 'POST' : 'GET'),
       headers,
       body: body ? (form ? body : JSON.stringify(body)) : undefined,
       credentials: 'same-origin',
@@ -862,10 +864,101 @@
   }
 
   // ── settings ────────────────────────────────────────────────────────
+  // Face ID or Touch ID: the phones and laptops where it opens Master. The
+  // browser remembers which one is its own (the same note as the phone's Master).
+  const FACE = window.RangoliFaceID || { supported: () => false };
+  const MINE = 'rs1:faceidMine';
+  let faceKeys = [];
+  // Setting up: the owner password again ('password'), then a click that opens
+  // Touch ID ('ready', with the server's options from faceid.js).
+  let faceStep = '';
+  let faceReady = null;
+  const mineId = () => { try { return String(JSON.parse(localStorage.getItem(MINE))); } catch (e) { return ''; } };
+  const facePost = (path, json) => api(path, json);
+
+  function faceSetupBox() {
+    const cancel = '<button class="btn btn-quiet btn-small" type="button" data-act="faceCancel">Cancel</button>';
+    if (faceStep === 'password') {
+      return `<form class="stack" data-form="faceStart">
+        <label class="field"><span>Owner password, to set up Face ID or Touch ID</span><input type="password" name="password" autocomplete="current-password" required></label>
+        <div class="row"><button class="btn btn-primary btn-small" type="submit">Continue</button>${cancel}</div></form>`;
+    }
+    if (faceStep === 'ready') {
+      return `${note('Now click to turn on Face ID or Touch ID. The laptop asks for your finger or face once.')}
+        <div class="row"><button class="btn btn-primary btn-small" data-act="faceSetup">Turn on Face ID or Touch ID</button>${cancel}</div>`;
+    }
+    return `<div class="row"><button class="btn btn-small" data-act="faceAsk">Set up Face ID or Touch ID on this laptop</button></div>
+      ${note('Only on your own laptop: anyone who can unlock this laptop could then open Master.')}`;
+  }
+
+  function faceIdPanel() {
+    const me = mineId();
+    const rows = faceKeys.map((k) => `<div class="spread"><span class="what"><strong>${esc(k.name)}${String(k.id) === me ? ' · this laptop' : ''}</strong>
+      <span class="small muted">Set up ${esc(istDay(k.created_at))} · ${k.last_used_at ? 'last used ' + esc(istDay(k.last_used_at)) : 'not used yet'}</span></span>
+      <button class="btn btn-small btn-quiet" data-act="faceRemove" data-id="${k.id}">Remove</button></div>`).join('');
+    const here = faceKeys.some((k) => String(k.id) === me);
+    return `${rows ? `<div class="rows">${rows}</div>` : note('Not set up on any phone or laptop yet.')}
+      ${FACE.supported() && !here ? faceSetupBox() : ''}
+      <p id="faceid-msg" class="msg small" role="status"></p>
+      ${note('Face ID only opens Master. Changing the owner password turns Face ID off everywhere.')}`;
+  }
+
+  function paintFaceIds(message, bad) {
+    const box = document.getElementById('faceid-box');
+    if (box) box.innerHTML = faceIdPanel();
+    if (message) flash('faceid-msg', message, bad);
+  }
+
+  function setFaceStep(step, message, bad) {
+    faceStep = step;
+    if (step !== 'ready') faceReady = null;
+    paintFaceIds(message, bad);
+    const input = step === 'password' && document.querySelector('#faceid-box input[name="password"]');
+    if (input) input.focus();
+  }
+
+  async function startFaceId(form) {
+    form.querySelector('button[type="submit"]').disabled = true;
+    try {
+      faceReady = await FACE.setupStart(facePost, form.password.value);
+      setFaceStep('ready');
+    } catch (err) {
+      setFaceStep('password', err.message, true);
+    }
+  }
+
+  async function setupFaceId(button) {
+    if (!FACE.fresh(faceReady)) { setFaceStep('password', 'That took too long. Type the owner password again.', true); return; }
+    button.disabled = true;
+    try {
+      const key = await FACE.setup(facePost, faceReady);
+      try { localStorage.setItem(MINE, JSON.stringify(key.id)); } catch (e) { /* private mode */ }
+      faceKeys = faceKeys.concat(key);
+      setFaceStep('', 'Set up. Next time, unlock Master with Face ID or Touch ID.');
+    } catch (err) {
+      if (FACE.cancelled(err)) button.disabled = false; // closed the sheet: click again to retry
+      else if (FACE.already(err)) setFaceStep('', 'This laptop has it already, perhaps through iCloud Keychain.');
+      else setFaceStep('', err instanceof DOMException ? 'Face ID or Touch ID could not be set up on this laptop.' : err.message, true);
+    }
+  }
+
+  async function removeFaceId(id) {
+    try {
+      faceKeys = (await api(`/team/api/owner/passkeys/${encodeURIComponent(id)}`, null, false, 'DELETE')).passkeys;
+      if (mineId() === id) { try { localStorage.removeItem(MINE); } catch (e) { /* private mode */ } }
+      paintFaceIds('Removed.');
+    } catch (err) {
+      paintFaceIds(err.message, true);
+    }
+  }
+
   async function showSettings() {
     view.innerHTML = '<p class="boot">Loading…</p>';
     try {
-      const shop = await api('/team/api/shop');
+      const [shop, keys] = await Promise.all([api('/team/api/shop'), api('/team/api/owner/passkeys')]);
+      faceKeys = keys.passkeys;
+      faceStep = '';
+      faceReady = null;
       if (current !== 'settings') return;
       view.innerHTML = `<div class="dash-title"><h1>Settings</h1></div>
         <div class="panels two">
@@ -878,6 +971,7 @@
             <p class="small"><strong>www.rangoli-boutique.com/team</strong> is Purchase and Sale, for everyone in the shop. It never shows Master.</p>
             <div class="row"><a class="btn btn-small" href="/team">Open Purchase and Sale</a>
               <form method="post" action="/team/logout"><button class="btn btn-small btn-quiet" type="submit">Sign out of this laptop</button></form></div>`)}
+          ${panel('set-faceid', 'Face ID or Touch ID', `<div id="faceid-box" class="stack">${faceIdPanel()}</div>`)}
         </div>`;
     } catch (err) {
       if (current === 'settings') view.innerHTML = problem(err.message, 'reloadView');
@@ -948,6 +1042,10 @@
     else if (act === 'reloadOverview') loadOverview();
     else if (act === 'reloadPieces') loadPieces();
     else if (act === 'reloadView') route();
+    else if (act === 'faceAsk') setFaceStep('password');
+    else if (act === 'faceCancel') setFaceStep('');
+    else if (act === 'faceSetup') setupFaceId(button);
+    else if (act === 'faceRemove') { button.disabled = true; removeFaceId(button.dataset.id); }
     else if (act === 'openPiece') openPiece(button.dataset.code);
     else if (act === 'closePiece') { piece = null; location.hash = '#inventory'; }
     else if (act === 'removeAsk') { pieceAsk = true; drawPiece(); }
@@ -991,6 +1089,7 @@
     else if (form.dataset.form === 'sale') saveSale(form);
     else if (form.dataset.form === 'shop') saveShop(form);
     else if (form.dataset.form === 'supCode') saveSupplierCode(form);
+    else if (form.dataset.form === 'faceStart') startFaceId(form);
   });
 
   // A whole row is clickable; the code button inside it is what the keyboard reaches.

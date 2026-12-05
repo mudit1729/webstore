@@ -11,6 +11,13 @@
   <p class="muted">Profit, sales, suppliers and customers need the owner's password. It locks again after 10 minutes without use.</p>
   <form method="post" action="/master/unlock" class="card stack">
     <input type="hidden" name="next" value="{{ next_path }}">
+    {% if faceid %}
+    <div class="stack" id="faceid-unlock" data-next="{{ next_path }}" hidden>
+      <button class="btn btn-primary btn-block" type="button">Unlock with Face ID or Touch ID</button>
+      <p class="error" role="alert" hidden></p>
+      <p class="small muted center">or type the owner password</p>
+    </div>
+    {% endif %}
     <label class="field">
       <span>Owner password</span>
       <input type="password" name="password" autocomplete="current-password" required autofocus {% if setup != 'ready' %}disabled{% endif %}>
@@ -20,5 +27,6 @@
   </form>
   <p class="small muted"><a href="/team">Go to Purchase and Sale</a></p>
 </main>
+{% if faceid %}<script src="/static/stock/faceid.js?v={{ version }}" defer></script>{% endif %}
 </body>
 </html>
