@@ -1,5 +1,5 @@
 /* Rangoli Stock: the shop's phone app. Plain white paper, hairline edges, one
-   colour per view (Stock in mehendi, Sale kumkum, Master neel) used only where
+   colour per view (Purchase mehendi, Sale kumkum, Master neel) used only where
    it tells you something: the view you are in and the button that finishes the job. */
 :root {
   --bg: #ffffff;                 /* the page */
@@ -340,7 +340,7 @@ a.btn-primary:hover, button.btn-primary:not([disabled]):hover { background: var(
 .done-mark { width: 48px; height: 48px; border-radius: 24px; background: var(--ok-soft); color: var(--ok); display: flex; align-items: center; justify-content: center; }
 .done-mark svg { width: 26px; height: 26px; }
 
-/* steps of Stock in */
+/* steps of Purchase */
 .steps { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; font-size: 13px; line-height: 16px; color: var(--muted); }
 .steps li { display: flex; flex-direction: column; gap: 6px; }
 .steps li > span { height: 3px; border-radius: 2px; background: var(--line-soft); }
@@ -368,7 +368,7 @@ button.list-row:hover { background: var(--hover); }
 .list-row > svg { width: 16px; height: 16px; color: var(--muted); flex: none; }
 div.list-row { cursor: default; }
 
-/* Stock in */
+/* Purchase */
 .bill-card { display: flex; align-items: center; gap: 12px; padding: 12px 14px; }
 .bill-card .what { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
 .bill-card strong { font-weight: 600; overflow-wrap: anywhere; }

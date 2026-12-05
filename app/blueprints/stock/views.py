@@ -1,7 +1,7 @@
 """Rangoli Stock: the shop's phone app, the owner's dashboard and bills.
 
 Pages and a small JSON API under /stock. The shop password (STOCK_PASSWORD)
-opens the workers' Stock in and Sale views. Master (inventory, exhibitions,
+opens the workers' Purchase and Sale views. Master (inventory, exhibitions,
 counts, profit and GST) also needs the owner's password
 (STOCK_OWNER_PASSWORD) and locks again after 10 idle minutes. The customer's
 GST bill is public at /bill/<token>.
@@ -41,6 +41,7 @@ from app.models.settings import Settings
 from app.models.stock import Exhibition, Sale, SupplierBill
 from app.services import stock_edits as edits
 from app.services import stock_reports as reports
+from app.services import stock_returns as returns
 from app.services import site_stats
 from app.services import stock_service as stock
 from app.services.bill_reader import BillReadError, read_bill
@@ -49,7 +50,7 @@ from app.services.labels import format_inr, label_svg
 from app.services.stock_service import StockError
 
 ASSETS = ("app.js", "app.css", "dashboard.js", "bt-print.js", "scan.js")
-# The shop's app lives at /team (Stock in and Sale, for everyone) and the
+# The shop's app lives at /team (Purchase and Sale, for everyone) and the
 # owner's at /master (Master on a phone, the dashboard on a laptop). Both use
 # the API under /team/api. Old /stock addresses are sent on.
 TEAM = "/team"
@@ -368,7 +369,7 @@ def _no_store(response: Response) -> Response:
 @stock_bp.route(f"{TEAM}/")
 @page_login_required
 def app_shell():
-    """Stock in and Sale, for everyone in the shop."""
+    """Purchase and Sale, for everyone in the shop."""
     return _no_store(Response(render_template("stock/app.html", version=asset_version(), app="team")))
 
 
@@ -647,6 +648,28 @@ def api_read_bill():
 @api
 def api_save_bill():
     return jsonify(stock.save_bill(_json()))
+
+
+# ── Purchase → Return: goods going back to a supplier ──────────────────
+# For everyone in the shop, like Purchase (which shows costs too). Online only.
+@stock_bp.route("/team/api/returns/piece/<code>")
+@api
+def api_return_piece(code):
+    return jsonify(returns.return_piece(code))
+
+
+@stock_bp.route("/team/api/returns", methods=["GET", "POST"])
+@api
+def api_returns():
+    if request.method == "POST":
+        return jsonify(returns.save_return(_json()))
+    return jsonify(returns.recent_returns())
+
+
+@stock_bp.route("/team/api/returns/<int:return_id>/undo", methods=["POST"])
+@api
+def api_undo_return(return_id):
+    return jsonify(returns.undo_return(return_id))
 
 
 @stock_bp.route("/team/api/locations", methods=["POST"])

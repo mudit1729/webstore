@@ -1,8 +1,9 @@
 """Reports for the owner's dashboard on the shop laptop.
 
-A month's profit and GST, where the sales came from, which suppliers sell,
-slow stock, customers, and CSV files for the accountant. Months are calendar
-months in India time; money is in paise throughout.
+A month's profit and GST, where the sales came from, which suppliers sell
+(and what went back to them), slow stock, customers, and CSV files for the
+accountant. Months are calendar months in India time; money is in paise
+throughout.
 """
 from __future__ import annotations
 
@@ -27,6 +28,8 @@ from app.models.stock import (
     StockMove,
     Supplier,
     SupplierBill,
+    SupplierReturn,
+    SupplierReturnItem,
 )
 from app.services.stock_service import (
     EARLIEST_OP,
@@ -141,11 +144,13 @@ def _stock_at(moments: list[datetime]) -> list[dict]:
     next later move of any other reason (found, counted, moved, sold) closes it,
     so a piece found or sold later still stays out of the months it was gone.
     A piece sold and later brought back on an exchange is out of stock from
-    the sale ("SOLD") until it came back ("RETURNED").
+    the sale ("SOLD") until it came back ("RETURNED"). A piece sent back to
+    its supplier is out of stock from then on ("TO_SUPPLIER"; undoing the
+    return takes that move away).
     """
     gone_ids = [
         row[0] for row in
-        db.session.query(StockMove.piece_id).filter(StockMove.reason.in_(["MISSING", "RETURNED"])).distinct()
+        db.session.query(StockMove.piece_id).filter(StockMove.reason.in_(["MISSING", "RETURNED", "TO_SUPPLIER"])).distinct()
     ]
     gone_periods: dict[int, list[list]] = {}
     if gone_ids:
@@ -158,7 +163,7 @@ def _stock_at(moments: list[datetime]) -> list[dict]:
         for piece_id, reason, at in moves:
             periods = gone_periods.setdefault(piece_id, [])
             open_kind = periods[-1][2] if periods and periods[-1][1] is None else None
-            if reason in ("MISSING", "SOLD"):
+            if reason in ("MISSING", "SOLD", "TO_SUPPLIER"):
                 if open_kind == reason:
                     continue
                 if open_kind:
@@ -223,6 +228,23 @@ def _bill_totals(bill_ids: list[int]) -> dict[int, dict]:
         bill_id: {"pieces": pieces, "cost_paise": int(cost), "gst_paise": round(int(gst_x100) / 100)}
         for bill_id, pieces, cost, gst_x100 in rows
     }
+
+
+def _returns_in(start: datetime, end: datetime) -> dict:
+    """Returns to suppliers made between start and end (not undone): how
+    many, their pieces, cost before GST and the GST on it."""
+    returns, pieces, cost, gst_x100 = (
+        db.session.query(
+            func.count(func.distinct(SupplierReturn.id)),
+            func.count(SupplierReturnItem.id),
+            func.coalesce(func.sum(SupplierReturnItem.cost_paise), 0),
+            func.coalesce(func.sum(SupplierReturnItem.cost_paise * SupplierReturnItem.cost_gst_rate), 0),
+        )
+        .join(SupplierReturnItem, SupplierReturnItem.return_id == SupplierReturn.id)
+        .filter(SupplierReturn.returned_at >= start, SupplierReturn.returned_at < end, SupplierReturn.cancelled_at.is_(None))
+        .one()
+    )
+    return {"returns": returns, "pieces": pieces, "cost_paise": int(cost), "gst_paise": round(int(gst_x100) / 100)}
 
 
 # ── the month ──────────────────────────────────────────────────────────
@@ -304,12 +326,14 @@ def month_report(month: str | None = None) -> dict:
             "fee_month": day.strftime("%b %Y") if day and ex.id not in fee_here else None,
         })
 
-    # GST: on sales, less the GST on this month's supplier bills
+    # GST: on sales, less the GST on this month's supplier bills, plus the
+    # GST on what went back to suppliers this month
     month_bills = _bills_in(first, last)
     bill_totals = _bill_totals([b.id for b in month_bills])
     bought_pieces = sum(t["pieces"] for t in bill_totals.values())
     bought_cost = sum(t["cost_paise"] for t in bill_totals.values())
-    credit = sum(t["gst_paise"] for t in bill_totals.values())
+    returned = _returns_in(start, end)
+    credit = sum(t["gst_paise"] for t in bill_totals.values()) - returned.pop("gst_paise")
     following = last + timedelta(days=1)
 
     # Profit
@@ -349,6 +373,7 @@ def month_report(month: str | None = None) -> dict:
             "due": date(following.year, following.month, 20).isoformat(),
         },
         "bought": {"bills": len(month_bills), "pieces": bought_pieces, "cost_paise": bought_cost},
+        "returned": returned,
         "stock_start": opening,
         "stock_end": closing,
         "oldest": oldest_pieces(),
@@ -383,7 +408,9 @@ def oldest_pieces(limit: int = 6) -> list[dict]:
 
 # ── suppliers ──────────────────────────────────────────────────────────
 def supplier_table() -> list[dict]:
-    """Every supplier: what was bought, what sold, and the margin on it."""
+    """Every supplier: what was bought, what sold, what went back to them
+    (pieces of their bills sent back; the cost paid for them is in
+    returned_cost_paise), and the margin on what sold."""
     bought = (
         db.session.query(
             Supplier.id,
@@ -398,13 +425,16 @@ def supplier_table() -> list[dict]:
         .all()
     )
     status = defaultdict(lambda: defaultdict(int))
-    for supplier_id, piece_status, pieces in (
-        db.session.query(SupplierBill.supplier_id, Piece.status, func.count(Piece.id))
+    returned_cost = defaultdict(int)
+    for supplier_id, piece_status, pieces, cost in (
+        db.session.query(SupplierBill.supplier_id, Piece.status, func.count(Piece.id), func.coalesce(func.sum(Piece.cost_paise), 0))
         .join(Piece, Piece.bill_id == SupplierBill.id)
         .group_by(SupplierBill.supplier_id, Piece.status)
         .all()
     ):
         status[supplier_id][piece_status] = pieces
+        if piece_status == "RETURNED":
+            returned_cost[supplier_id] = int(cost)
     sold = {
         supplier_id: (int(price), int(cost))
         for supplier_id, price, cost in (
@@ -434,6 +464,8 @@ def supplier_table() -> list[dict]:
             "sold": counts.get("SOLD", 0),
             "in_stock": counts.get("IN_STOCK", 0),
             "missing": counts.get("MISSING", 0),
+            "returned": counts.get("RETURNED", 0),
+            "returned_cost_paise": returned_cost[supplier_id],
             "sales_paise": price,
             "margin_paise": price - sold_cost,
             "margin_pct": round((price - sold_cost) * 100 / price, 1) if price else None,
@@ -638,10 +670,19 @@ def sales_csv(month: str) -> str:
 
 
 def purchases_csv(month: str) -> str:
+    """The month's supplier bills, then what went back to suppliers that
+    month (pieces and cost as minus amounts). An undone return is one line
+    with nothing in it, so the return numbers have no gaps."""
     year, mon = parse_month(month)
-    _, _, first, last = month_bounds(year, mon)
+    start, end, first, last = month_bounds(year, mon)
     bills = sorted(_bills_in(first, last), key=lambda b: (_bill_day(b), b.id))
     totals = _bill_totals([b.id for b in bills])
+    returns = (
+        SupplierReturn.query.options(db.selectinload(SupplierReturn.items), db.joinedload(SupplierReturn.supplier))
+        .filter(SupplierReturn.returned_at >= start, SupplierReturn.returned_at < end)
+        .order_by(SupplierReturn.returned_at, SupplierReturn.id)
+        .all()
+    )
     out = io.StringIO()
     out.write("﻿")
     writer = csv.writer(out)
@@ -654,5 +695,12 @@ def purchases_csv(month: str) -> str:
             _text(bill.supplier.name if bill.supplier else ""),
             _text(bill.bill_no), _bill_day(bill).isoformat(), t["pieces"], _rupees(t["cost_paise"]),
             _rupees(bill.total_paise),
+        ])
+    for ret in returns:
+        undone = ret.cancelled_at is not None
+        writer.writerow([
+            _text(ret.supplier.name), _text(f"Return {ret.return_no}" + (" (undone)" if undone else "")),
+            ist_day(ret.returned_at).isoformat(), 0 if undone else -len(ret.items),
+            _rupees(0 if undone else -ret.total_cost_paise), "",
         ])
     return out.getvalue()

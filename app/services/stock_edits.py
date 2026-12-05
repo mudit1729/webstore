@@ -2,7 +2,8 @@
 
 A piece: its name, size, prices, supplier, the day it came in, where it is,
 whether it is missing, a fresh tag, and whether its design is on the website.
-A piece added by mistake (never sold) can be removed.
+A piece added by mistake (never sold) can be removed. A piece that went back
+to its supplier can't be moved, found, removed or given another supplier.
 
 A saved sale: the customer's name and number, how they paid, where it was
 sold, the price of each piece, a piece taken off or added. A whole sale can be
@@ -31,6 +32,8 @@ from app.models.stock import (
     StockLocation,
     StockMove,
     SupplierBill,
+    SupplierReturn,
+    SupplierReturnItem,
 )
 from app.services.labels import format_inr
 from app.services.stock_reports import format_phone
@@ -46,6 +49,7 @@ from app.services.stock_service import (
     _location,
     _move,
     _pieces_by_code,
+    _returned_note,
     _sellable,
     _sell,
     _supplier,
@@ -63,7 +67,7 @@ from app.services.stock_service import (
     utcnow,
 )
 
-STATUS_NAMES = {"IN_STOCK": "In stock", "SOLD": "Sold", "MISSING": "Missing"}
+STATUS_NAMES = {"IN_STOCK": "In stock", "SOLD": "Sold", "MISSING": "Missing", "RETURNED": "Returned to the supplier"}
 WEBSITE_NAMES = {
     "PUBLISHED": "On the website",
     "SOLD_OUT": "On the website, marked sold out",
@@ -179,6 +183,8 @@ def _why_not_remove(piece: Piece) -> str:
         sale = db.session.get(Sale, piece.sale_id) if piece.sale_id else None
         on = f"bill {sale.bill_no}" if sale else "a bill"
         return f"{piece.code} is sold on {on}, so it can't be removed. Take it off the bill, or cancel the bill, first."
+    if piece.status == "RETURNED":
+        return _returned_note(piece)[:-1] + ", so it can't be removed."
     kept = (
         db.session.query(Sale.bill_no)
         .join(SaleItem, SaleItem.sale_id == Sale.id)
@@ -191,11 +197,22 @@ def _why_not_remove(piece: Piece) -> str:
     return ""
 
 
+def _live_return(piece: Piece) -> SupplierReturn | None:
+    """The return a piece went back to its supplier on (not one undone)."""
+    return (
+        SupplierReturn.query.join(SupplierReturnItem, SupplierReturnItem.return_id == SupplierReturn.id)
+        .filter(SupplierReturnItem.piece_id == piece.id, SupplierReturn.cancelled_at.is_(None))
+        .order_by(SupplierReturn.id.desc())
+        .first()
+    )
+
+
 def piece_detail(code) -> dict:
     piece = _piece(code)
     product = piece.product
     bill = piece.bill
     sale = db.session.get(Sale, piece.sale_id) if piece.sale_id else None
+    back = _live_return(piece) if piece.status == "RETURNED" else None
     why_not_remove = _why_not_remove(piece)
     same_bill = Piece.query.filter_by(bill_id=bill.id).count() if bill else 0
     return {
@@ -215,6 +232,9 @@ def piece_detail(code) -> dict:
         "received": ist_day(piece.received_at).isoformat() if piece.received_at else None,
         "sold": ist_day(piece.sold_at).isoformat() if piece.sold_at else None,
         "sale": {"id": sale.id, "bill_no": sale.bill_no} if sale else None,
+        "supplier_return": {
+            "id": back.id, "return_no": back.return_no, "at": iso(back.returned_at), "supplier": back.supplier.name,
+        } if back else None,
         "tag_printed": piece.tag_printed_at is not None,
         "can_remove": not why_not_remove,
         "why_not_remove": why_not_remove,
@@ -287,6 +307,10 @@ def edit_piece(code, data: dict) -> dict:
             # bills already made with this piece keep the profit right
             for item in SaleItem.query.filter_by(piece_id=piece.id):
                 item.cost_paise = -cost if item.price_paise < 0 else cost
+            # and so do returns to the supplier
+            for line in SupplierReturnItem.query.filter_by(piece_id=piece.id):
+                line.supplier_return.total_cost_paise += cost - line.cost_paise
+                line.cost_paise = cost
 
     if "supplier" in data:
         name = str(data.get("supplier") or "")
@@ -295,6 +319,17 @@ def edit_piece(code, data: dict) -> dict:
         supplier = _supplier(name)
         old = piece.bill.supplier
         if old is None or supplier.id != old.id:
+            gone = (
+                db.session.query(SupplierReturn.return_no)
+                .join(SupplierReturnItem, SupplierReturnItem.return_id == SupplierReturn.id)
+                .join(Piece, Piece.id == SupplierReturnItem.piece_id)
+                .filter(Piece.bill_id == piece.bill_id, SupplierReturn.cancelled_at.is_(None))
+                .first()
+            )
+            if gone:
+                raise StockError(
+                    f"Pieces of this supplier bill went back to {old.name} on return {gone[0]}, so its supplier can't change."
+                )
             others = Piece.query.filter_by(bill_id=piece.bill_id).count()
             what = f"Supplier: {old.name if old else 'none'} → {supplier.name}"
             changes.append(what + (f" (all {others} pieces on that bill)" if others > 1 else ""))
@@ -310,6 +345,8 @@ def edit_piece(code, data: dict) -> dict:
 
     status = str(data.get("status") or "").upper()
     if status and status != piece.status:
+        if piece.status == "RETURNED":
+            raise StockError(_returned_note(piece))
         if piece.status == "SOLD" or status not in ("IN_STOCK", "MISSING"):
             raise StockError(
                 f"{piece.code} is sold. Fix its sale in Sales instead." if piece.status == "SOLD"
@@ -322,6 +359,8 @@ def edit_piece(code, data: dict) -> dict:
     if data.get("location_id"):
         if piece.status == "SOLD":
             raise StockError(f"{piece.code} is sold, so it isn't on a rack.")
+        if piece.status == "RETURNED":
+            raise StockError(_returned_note(piece)[:-1] + ", so it isn't on a rack.")
         target = _location(data["location_id"])
         if target.id != piece.location_id:
             source = piece.location
@@ -384,8 +423,10 @@ def remove_piece(code) -> dict:
             "has no pieces left; the bill is kept"
         )
     StockMove.query.filter_by(piece_id=piece.id).delete(synchronize_session=False)
-    # a cancelled bill keeps its lines (code, name, size, price) without the piece
+    # a cancelled bill keeps its lines (code, name, size, price) without the piece,
+    # and so does an undone return to the supplier
     SaleItem.query.filter_by(piece_id=piece.id).update({"piece_id": None}, synchronize_session=False)
+    SupplierReturnItem.query.filter_by(piece_id=piece.id).update({"piece_id": None}, synchronize_session=False)
     db.session.add(StockEdit(kind="PIECE_REMOVED", code=piece.code, piece_id=piece.id, changes=changes))
     db.session.delete(piece)
     db.session.flush()
@@ -521,30 +562,39 @@ def sale_detail(sale_id) -> dict:
     }
 
 
-def _back_in_stock(piece: Piece, sale: Sale, now: datetime) -> str:
-    """A piece taken off a bill goes back where it was before the sale, as if
-    the sale never happened: the sale's "SOLD" move is taken away."""
-    sold = (
-        StockMove.query.filter_by(piece_id=piece.id, reason="SOLD", client_ref=sale.client_ref)
+def _back_on_shelf(piece: Piece, reason: str, ref: str, now: datetime) -> str:
+    """A piece goes back in stock where it was before a move (a sale, or a
+    return to the supplier), as if the move never happened: the move is
+    taken away. The shop's first rack if that place is gone or its
+    exhibition has closed."""
+    gone = (
+        StockMove.query.filter_by(piece_id=piece.id, reason=reason, client_ref=ref)
         .order_by(StockMove.id.desc()).first()
     )
     shelf = None
-    if sold is not None:
-        if sold.from_location_id:
-            loc = db.session.get(StockLocation, sold.from_location_id)
+    if gone is not None:
+        if gone.from_location_id:
+            loc = db.session.get(StockLocation, gone.from_location_id)
             ex = Exhibition.query.filter_by(location_id=loc.id).first() if loc and loc.kind == "EXHIBITION" else None
             if loc and loc.active and (ex is None or ex.status == "OPEN"):
                 shelf = loc
-        db.session.delete(sold)
+        db.session.delete(gone)
     if shelf is None:
         shelf = default_location()
         _move(piece, shelf.id, "MOVED", None, now)
     piece.status = "IN_STOCK"
     piece.location_id = shelf.id
-    piece.sold_at = None
-    piece.sale_id = None
     piece.updated_at = now
     return shelf.name
+
+
+def _back_in_stock(piece: Piece, sale: Sale, now: datetime) -> str:
+    """A piece taken off a bill goes back where it was before the sale, as if
+    the sale never happened: the sale's "SOLD" move is taken away."""
+    shelf = _back_on_shelf(piece, "SOLD", sale.client_ref, now)
+    piece.sold_at = None
+    piece.sale_id = None
+    return shelf
 
 
 def _totals(sale: Sale) -> None:

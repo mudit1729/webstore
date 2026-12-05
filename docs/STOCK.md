@@ -3,7 +3,7 @@
 The shop's stock app lives at two addresses:
 
 - `https://www.rangoli-boutique.com/team` is **Rangoli Team**, for everyone in
-  the shop: Stock in and Sale, switched at the top of every screen. It never
+  the shop: Purchase and Sale, switched at the top of every screen. It never
   shows Master.
 - `https://www.rangoli-boutique.com/master` is **Rangoli Master**, for the
   owner. On a phone it is the seven Master tiles. On a laptop (a wide window with
@@ -26,16 +26,13 @@ screen again.
 
 | View | Who | What it does |
 |---|---|---|
-
-| View | Who | What it does |
-|---|---|---|
-| **Stock in** (mehendi green) | Workers | 1. Photo of a supplier bill → Gemini reads the items. 2. Check each item: the tag name, cost, price and sizes. **MU 50%**, **MU 100%** and **MU 200%** set the selling price to the cost plus that markup, rounded up to ₹100. Every piece needs a size (Free size if it has none), because the size prints on the tag. Pick the supplier from the shop's list (the name read from the bill is picked already, and "Someone else" adds a new one). Stock in doesn't ask where the pieces go: they start on the shop's first rack, and Master's Inventory moves them. 3. Print the tags (40 × 30 mm, or 50 × 25 mm) on a Bluetooth label printer. Each piece gets a code like `D-1020-3`. Website photos are also here |
+| **Purchase** (mehendi green) | Workers | 1. Photo of a supplier bill → Gemini reads the items. 2. Check each item: the tag name, cost, price and sizes. **MU 50%**, **MU 100%** and **MU 200%** set the selling price to the cost plus that markup, rounded up to ₹100. Every piece needs a size (Free size if it has none), because the size prints on the tag. Pick the supplier from the shop's list (the name read from the bill is picked already, and "Someone else" adds a new one). Purchase doesn't ask where the pieces go: they start on the shop's first rack, and Master's Inventory moves them. 3. Print the tags (40 × 30 mm, or 50 × 25 mm) on a Bluetooth label printer. Each piece gets a code like `D-1020-3`. Website photos are also here. **Return**, next to Purchase: goods going back to a supplier. Scan or type the pieces; each shows its supplier and cost. Only pieces still in stock can go (not sold, not gone back already), and only one supplier's pieces in one return. The supplier comes from each piece's bill; for a piece with no bill, pick the supplier from the list. Add a note if you like, check the total cost and confirm. The return gets a number (`RT/26-27/0001`), its pieces leave the stock list, their rack or exhibition, and the website. A return made by mistake can be undone the same day from the list below. A return needs the internet |
 | **Sale** (kumkum red) | Workers | Pick where the sale happens: **Home**, or an exhibition that is on now (a new show is added in Master). Scan tags (Bluetooth scanner, camera or typing), change a price, take the customer's name, phone number and payment (name and number are optional), complete the sale. The number starts at +91; NRI customers' numbers take their country code (+1, +44, +971, +65, +61). After the sale, two buttons send the bill: **on WhatsApp** or **as a text message**. The message is the bill itself: a greeting by name, the bill number and date, each piece with its size and price, the total and how it was paid, then links to the website (`https://www.rangoli-boutique.com/?ref=bill`, so Master's Website can count who came from a bill) and the shop's Instagram. There is no GST anywhere in the app. **Exchange**, next to Sale: scan a piece the customer brought back and its bill opens (or type the bill number, their number or name), tick what came back, scan what they take instead. The exchange gets its own bill number; the customer pays the difference by card, Google Pay or cash, or gets it back in cash or Google Pay, or it is an even exchange. No time limit. Pieces that come back go back into stock where the exchange happened |
 | **Master** (neel blue), at `/master` | Owner only | Today's sales, stock at cost and margin, then seven tiles, two to a row (Settings alone on the last): **Inventory** (search by code, name, size or supplier, filter by status and place; tap a piece to change it: name, size, price, cost, supplier, the day it came in, where it is, in stock or missing; ask for a new tag, remove one added by mistake, put its design on the website or take it off, with its photo), **Suppliers** (what each one sold, their margin; tap one for their pieces), **Customers** (spend, bills and pieces; **Their bills** and **WhatsApp**), **Exhibitions** (stall fee, pieces out and back, what is left after the fee; closing a show marks unreturned pieces missing), **Business stats** (the month's figures, below) with the **Bills** (find, fix or cancel one), **Website** (who came to www.rangoli-boutique.com in the last 7, 30 or 90 days, below), and **Settings** (what the customer's bill says). There is no stock count any more; the server still accepts counts already waiting on a phone |
 
 **Suppliers.** The 14 suppliers on the shop's FY 2026-27 purchase sheet
 (Apr–Oct 2026) are loaded by migration `e5f6a7b8c9d0`, with their GSTINs and
-last bill dates. The Stock in picker lists the six with the latest bill, counting
+last bill dates. The Purchase picker lists the six with the latest bill, counting
 both bills saved in the app and the sheet's dates. A bill read from a photo, or
 saved, lands on the shop's supplier when the name matches, else when the GSTIN
 matches, else when the name matches once "M/S", anything in brackets and
@@ -44,15 +41,16 @@ Creation Pvt. Ltd.)" is K.C. Designer Suits, not a new supplier. The shop's
 own GSTIN is never taken as a supplier's.
 
 The look is plain and quiet: white screens with thin grey lines, and colour
-only on the view's tab and its main button (green for Stock in, red for Sale
+only on the view's tab and its main button (green for Purchase, red for Sale
 and Exchange, blue for Master), so anyone can tell from across the counter which
 view a phone is in. Phones set to dark mode get a dark version. The type is
 Anek Latin; piece codes are set narrow and totals wide.
 
 Master asks for the **owner password** and locks again after 10 minutes
 without use, or with its **Lock** button. Rangoli Team neither unlocks nor
-locks it, so the owner can keep Master open in one tab and Stock in in another. Workers never
-get costs, margins or stall fees on their phone; the server leaves them out.
+locks it, so the owner can keep Master open in one tab and Purchase in another. Workers never
+get margins or stall fees on their phone; the server leaves them out. Costs
+show only in Purchase and its Return tab.
 Counts and moves queued while Master was unlocked still save later (for example
 at a venue with no signal), for up to 7 days.
 
@@ -67,7 +65,7 @@ in this project):
 | Variable | Value |
 |---|---|
 | `STOCK_PASSWORD` | The shop password for the phone and the laptop. Changing it signs every device out. |
-| `STOCK_OWNER_PASSWORD` | The owner's second password for Master and the dashboard. It must differ from `STOCK_PASSWORD`. Until it is set, Master stays shut; Stock in and Sale still work. |
+| `STOCK_OWNER_PASSWORD` | The owner's second password for Master and the dashboard. It must differ from `STOCK_PASSWORD`. Until it is set, Master stays shut; Purchase and Sale still work. |
 | `GEMINI_API_KEY` | Already used for AI photos; also reads supplier bills. Without it, bills are typed in. |
 | `GEMINI_BILL_MODEL` | Optional. Defaults to `gemini-4-hydrogen` (Gemini 4 Hydrogen). If Google refuses that model, bills are read with `gemini-2.5-flash` instead. |
 
@@ -90,7 +88,7 @@ Deploying runs `flask db upgrade`, which adds the stock tables
 
 ## Printing tags from the phone (Bluetooth or cable)
 
-Stock in's last step prints straight to a label printer, by Bluetooth Low
+Purchase's last step prints straight to a label printer, by Bluetooth Low
 Energy or by a USB cable plugged into the phone: the shop's **Phomemo M110**
 (it shows up as `M110-…`), or any label printer that understands TSPL (most
 cheap 2-inch thermal label printers do).
@@ -135,7 +133,7 @@ tiles, in the same order.
 | Tab | What it shows |
 |---|---|
 | Inventory | Every piece, searchable by code, name, supplier or size, filtered by status and place. Click a piece to change anything about it: the name (for every piece of the design), size, selling price, cost, supplier (for every piece on that supplier bill), the day it came in, where it is, In stock or Missing. Ask for a new tag (it shows under Print tags on the phone), see every change made, put the design on the website or take it off, add or change its photo and the words on the website. A piece added by mistake can be removed if it was never on a bill, or only on bills that were cancelled; otherwise the editor says which bill stops it. The supplier bill always stays, with its photo, even after its last piece is removed |
-| Suppliers | Per supplier: bills, pieces bought and sold, what was paid and the margin on what sold. Click a supplier for their pieces in Inventory |
+| Suppliers | Per supplier: bills, pieces bought and sold, what was paid, what was sent back (pieces and their cost) and the margin on what sold. Click a supplier for their pieces in Inventory |
 | Customers | Customers by phone number (with the country code for numbers from abroad): the name given at their latest sale, bills, pieces, spend, first and last bill. Click the number of bills to see them |
 | Exhibitions | Per show: pieces taken, sold, still out or missing, sales, stall fee and what is left after the fee. A show's name opens it (to pack pieces, scan them back or close it); **Start an exhibition** adds one |
 | Business stats | For the chosen month: profit, sales (with how many were exchanges), stock at cost at the start and end of the month, pieces unsold for 90+ days, how the profit adds up (sales − cost of what sold − stall fees − other costs), the oldest unsold pieces, suppliers and where the sales came from. Below that, **Bills**: every bill, newest first, searchable by bill number, tag code, name or phone. Open one to change the customer's name and number, how they paid, where it was sold or a piece's price, take a piece off (it goes back into stock where it was) or add one. **Cancel this bill** keeps its number, marks it cancelled, puts its pieces back into stock and takes it out of every figure. An exchange bill only lets the name and number change; a bill with a piece exchanged later can't be cancelled. After a change, send the corrected bill on WhatsApp or as a text message |
@@ -149,9 +147,13 @@ tiles, in the same order.
 - **Sales for the accountant (CSV)** lists each piece sold that month with its
   bill number, price, cost and profit; a cancelled bill is one line saying
   Cancelled, so the numbers have no gaps. **Purchase bills (CSV)** lists that
-  month's supplier bills with their value. Neither has GST.
+  month's supplier bills with their value, then that month's returns to
+  suppliers as minus lines (an undone return is a line of zeros saying undone).
+  Neither has GST.
+- Business stats shows what went back to suppliers that month (pieces and
+  cost) under Stock. A returned piece leaves the stock on the day it went back.
 - Stock on a past day is worked out from when each piece was received, sold,
-  brought back or marked missing.
+  brought back, marked missing or sent back to the supplier.
 - An exchange is not counted as a new bill: a piece brought back takes one off
   the pieces sold and its price off the sales.
 - A bill added long after its stock arrived can carry the day it arrived
@@ -162,7 +164,8 @@ tiles, in the same order.
 ## How the pieces fit
 
 - `stock_pieces`: one row per physical piece, with its code, size, cost
-  (as typed in Stock in), selling price, status (`IN_STOCK`, `SOLD`, `MISSING`) and place.
+  (as typed in Purchase), selling price, status (`IN_STOCK`, `SOLD`, `MISSING`,
+  `RETURNED`) and place. `RETURNED` means sent back to the supplier.
 - `stock_sales` and `stock_sale_items`: each sale with the customer's name and
   phone number (both may be empty) and its bill number (`RB/26-27/0001`,
   numbered per financial year). The server still stores a GST split for each
@@ -195,7 +198,25 @@ tiles, in the same order.
 - Phone numbers are stored with their country code, digits only
   (`919876543210`, `14155550123`). Ten digits on their own are Indian.
 - `stock_moves`: every change of place or status (`RETURNED` for a piece
-  brought back in an exchange).
+  brought back in an exchange, `TO_SUPPLIER` for a piece sent back to its
+  supplier).
+- Returns to suppliers (migration `e1f2a3b4c5d6`): `supplier_returns` is one
+  return (number `RT/26-27/0001`, numbered per financial year with its own
+  Postgres lock, the supplier, the day, a note, the total cost and
+  `cancelled_at` when undone); `supplier_return_items` lists its pieces with
+  their code, name, size and cost, so the return still reads the same if a
+  piece is later removed. Sending pieces back sets them `RETURNED`, takes them
+  off their rack or exhibition (a `TO_SUPPLIER` move) and updates the website.
+  A returned piece can't be sold, exchanged, moved, counted, edited to another
+  place or status, or removed. Undoing a return (the same India day only)
+  deletes those moves and puts each piece back where it was (the shop's first
+  rack when that exhibition has closed). The API, all for signed-in phones:
+  `GET /team/api/returns/piece/<code>` (a piece's supplier and cost, or why it
+  can't go back), `POST /team/api/returns` (`{ref, codes, supplier, note}`; a
+  resend with the same `ref` returns the first result), `GET /team/api/returns`
+  (the latest 20) and `POST /team/api/returns/<id>/undo`. A returned piece
+  reaches the phones on their next sync with its new status and drops off
+  their lists.
 - `stock_ops`: each change from the phone, applied once. A resend after a lost
   reply returns the first result instead of making a second sale. Saving a
   supplier bill works the same way, so a second tap or a retry never makes the

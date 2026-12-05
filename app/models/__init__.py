@@ -17,4 +17,6 @@ from app.models.stock import (  # noqa: F401
     StockMove,
     Supplier,
     SupplierBill,
+    SupplierReturn,
+    SupplierReturnItem,
 )

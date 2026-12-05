@@ -1,8 +1,9 @@
 /* The shop's phone app, served at two addresses.
  *
  * Rangoli Team (/team), for everyone in the shop:
- *   Stock in          a supplier bill becomes pieces, and their tags print on
- *                     a Bluetooth label printer (bt-print.js).
+ *   Purchase          a supplier bill becomes pieces, and their tags print on
+ *                     a Bluetooth label printer (bt-print.js). Its Return tab
+ *                     sends pieces back to their supplier (online only).
  *   Sale              scan the tags, take payment, send the bill on WhatsApp.
  * Rangoli Master (/master), for the owner:
  *   inventory, suppliers, customers, exhibitions, the figures, the website's
@@ -70,6 +71,10 @@
   const fmtBillDate = (d) => (d ? fmtDay(d + 'T12:00:00+05:30', { day: 'numeric', month: 'short', year: 'numeric' }) : '');
   const digits = (s) => String(s || '').replace(/\D/g, '');
 
+  // A piece that is no longer the shop's to sell or move: sold, or gone back to its supplier.
+  const isGone = (p) => p.st === 'SOLD' || p.st === 'RETURNED';
+  const goneNote = (code, p) => (p.st === 'RETURNED' ? `${code} went back to the supplier.` : `${code} is already sold.`);
+
   function normCode(raw) {
     let code = String(raw || '').trim().toUpperCase().replace(/\s+/g, '');
     if (/^\d{3,}-\d+$/.test(code)) code = 'D-' + code;
@@ -102,18 +107,24 @@
   // An exchange: the earlier bill, the pieces brought back (codes on that
   // bill) and the pieces taken instead. Where it happens is S.sell.where.
   const freshExch = () => ({ q: '', results: null, bill: null, returns: [], items: [], name: '', cc: '91', phone: '', pay: '', done: null });
+  // A return to a supplier: the pieces going back (each with its supplier and
+  // cost, from the server), the supplier picked for pieces with no bill, the
+  // reason, the confirm step and, once saved, the return.
+  const freshRet = () => ({ items: [], supplier: '', note: '', confirm: false, ref: null, done: null });
   const S = {
     pieces: store.get('pieces', {}),        // code → piece (c, d, t, s, p, st, l, tag); no cost
     locations: store.get('locations', []),
     exhibitions: store.get('exhibitions', []),
     suppliers: store.get('suppliers', []),  // the shop's supplier names, latest bill first
     since: store.get('since', null),
-    home: store.get('home', null),          // today's sales and Stock in jobs
+    home: store.get('home', null),          // today's sales and Purchase jobs
     outbox: store.get('outbox', []),        // changes waiting to be sent
     notes: store.get('notes', []),          // problems reported back by the server
     sales: store.get('sales', {}),          // op ref → saved sale (bill number, link)
     sell: store.get('sell', null) || freshSell(),
     exch: { ...freshExch(), ...(store.get('exch', null) || {}), loading: false, error: '' },
+    ret: { ...freshRet(), ...(store.get('ret', null) || {}) },
+    retList: { data: null, error: '' },     // recent returns: never kept on the phone
     scan: store.get('scan', null),
     bill: store.get('bill', null),
     tags: store.get('tags', null),          // { codes, preview, stage: list | check | done, via }
@@ -295,13 +306,13 @@
       op.returns.forEach((c) => { const p = S.pieces[c]; if (p) { p.st = 'IN_STOCK'; if (shelf) p.l = shelf; } });
       op.items.forEach((i) => { const p = S.pieces[i.code]; if (p) p.st = 'SOLD'; });
     } else if (op.kind === 'move') {
-      op.codes.forEach((c) => { const p = S.pieces[c]; if (p && p.st !== 'SOLD') { p.l = op.to_location_id; p.st = 'IN_STOCK'; } });
+      op.codes.forEach((c) => { const p = S.pieces[c]; if (p && !isGone(p)) { p.l = op.to_location_id; p.st = 'IN_STOCK'; } });
     } else if (op.kind === 'count') {
       const seen = new Set(op.codes);
       Object.values(S.pieces).forEach((p) => {
         if (p.l === op.location_id && p.st === 'IN_STOCK' && !seen.has(p.c)) p.st = 'MISSING';
       });
-      op.codes.forEach((c) => { const p = S.pieces[c]; if (p && p.st !== 'SOLD') { p.l = op.location_id; p.st = 'IN_STOCK'; } });
+      op.codes.forEach((c) => { const p = S.pieces[c]; if (p && !isGone(p)) { p.l = op.location_id; p.st = 'IN_STOCK'; } });
     } else if (op.kind === 'tags') {
       op.codes.forEach((c) => { const p = S.pieces[c]; if (p) p.tag = true; });
     }
@@ -501,7 +512,7 @@
 
   // ── routing ─────────────────────────────────────────────────────────
   const ROUTE_VIEW = {
-    record: 'record', tags: 'record', photos: 'record',
+    record: 'record', tags: 'record', photos: 'record', return: 'record',
     sale: 'sale', exchange: 'sale',
     master: 'master', inventory: 'master', exhibitions: 'master', scan: 'master', settings: 'master',
     suppliers: 'master', customers: 'master', stats: 'master', website: 'master',
@@ -544,7 +555,7 @@
   function switcher(view) {
     const tab = (id, label, icon) => `<button type="button" class="vtab vtab-${id}" data-act="view" data-to="${id}"${view === id ? ' aria-current="page"' : ''}>${icon || ''}${label}</button>`;
     if (APP === 'master') return '';
-    return `<nav class="views" aria-label="Views">${tab('record', 'Stock in')}${tab('sale', 'Sale')}</nav>`;
+    return `<nav class="views" aria-label="Views">${tab('record', 'Purchase')}${tab('sale', 'Sale')}</nav>`;
   }
 
   // sub is HTML: callers escape what goes in it.
@@ -553,6 +564,18 @@
       <div class="title">${back ? `<button class="back" data-act="go" data-to="${esc(back)}" aria-label="Back">${ICON.back}</button>` : ''}
         <div class="title-text"><h1 class="screen-title">${esc(title)}</h1>${sub ? `<span class="small muted">${sub}</span>` : ''}</div></div>
       <div class="top-right">${right}${statusChip()}</div></header>`;
+  }
+
+  // The Purchase view's title is also its switch between stock coming in
+  // (a supplier bill) and goods going back to a supplier, as Sale's is
+  // between a sale and an exchange.
+  function purchaseTop(current, { sub = '', back = '' } = {}) {
+    const tab = (id, act, label) => `<button type="button" class="title-tab" data-act="${act}" data-to="${id}"${current === id ? ' aria-current="page"' : ''}>${label}</button>`;
+    return `<header class="top">
+      <div class="title">${back ? `<button class="back" data-act="go" data-to="${esc(back)}" aria-label="Back">${ICON.back}</button>` : ''}
+        <div class="title-text"><nav class="title-tabs" aria-label="Purchase or return"><h1 class="sr-only">${current === 'return' ? 'Return' : 'Purchase'}</h1>${tab('record', 'view', 'Purchase')}${tab('return', 'go', 'Return')}</nav>
+          ${sub ? `<span class="small muted">${sub}</span>` : ''}</div></div>
+      <div class="top-right">${statusChip()}</div></header>`;
   }
 
   function steps(current) {
@@ -610,7 +633,7 @@
     };
   }
 
-  // ── Stock in: step 1, the bill photo ────────────────────────────────────
+  // ── Purchase: step 1, the bill photo ────────────────────────────────────
   const SCREENS = {};
 
   SCREENS.record = () => (S.ui.read ? readingScreen() : S.bill ? recordLines() : recordStart());
@@ -626,7 +649,7 @@
     jobs.push(listRow({ act: 'go', to: 'tags', title: 'Reprint a tag', detail: 'Scan or type the code of a piece' }));
     return `<section class="screen">
       ${switcher('record')}
-      ${topBar('Stock in', { sub: 'Step 1 of 3 · Photo of the bill' })}
+      ${purchaseTop('record', { sub: 'Step 1 of 3 · Photo of the bill' })}
       ${steps(1)}
       ${notesFor('record')}
       ${S.ui.readError ? alertBox('bad', 'The bill was not read', S.ui.readError, '<button class="remove" data-act="dropReadError" aria-label="Dismiss">×</button>') : ''}
@@ -646,7 +669,7 @@
     </section>`;
   }
 
-  // ── Stock in: reading the bill, with its progress ─────────────────────
+  // ── Purchase: reading the bill, with its progress ─────────────────────
   // S.ui.read while a bill photo is on its way: { step, sent, began, bar }.
   // The steps: photo (made smaller on the phone), send (going up; sent is 0
   // to 1), read (the server reads it, often tens of seconds), done. A redraw
@@ -701,7 +724,7 @@
 
   function readingScreen() {
     const p = readProgress(S.ui.read);
-    return `<section class="screen">${switcher('record')}${topBar('Stock in', { sub: 'Step 1 of 3 · Reading the bill' })}${steps(1)}
+    return `<section class="screen">${switcher('record')}${purchaseTop('record', { sub: 'Step 1 of 3 · Reading the bill' })}${steps(1)}
       <div class="card stack reading">
         <div class="reading-head"><div role="status" aria-live="polite"><h2 class="mid" id="read-step">${p.step}</h2></div>
           <span class="reading-time num muted" id="read-time">${p.time}</span></div>
@@ -770,7 +793,7 @@
     }
   }
 
-  // ── Stock in: step 2, check the lines ───────────────────────────────────
+  // ── Purchase: step 2, check the lines ───────────────────────────────────
   const SIZE_CHOICES = ['XS', 'S', 'M', 'L', 'XL', 'XXL', '3XL', 'Free size'];
 
   function blankLine() {
@@ -813,7 +836,7 @@
   const billSummary = (bill) => `Makes ${count(billPieces(bill), 'piece')}, each with its own tag code.`;
 
   // Which supplier the bill is from: the shop's own list, latest bill first,
-  // with the name read from the photo picked already. Stock in doesn't ask
+  // with the name read from the photo picked already. Purchase doesn't ask
   // where the pieces go; they start on the first rack, and Inventory moves them.
   const sameName = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
   function supplierPicks(bill) {
@@ -887,7 +910,7 @@
     const fromSupplier = supplierPicks(bill);
     return `<section class="screen">
       ${switcher('record')}
-      ${topBar('Stock in', { sub: 'Step 2 of 3 · Check the items' })}
+      ${purchaseTop('record', { sub: 'Step 2 of 3 · Check the items' })}
       ${steps(2)}
       ${billCard}
       ${fromSupplier}
@@ -901,7 +924,7 @@
     </section>`;
   }
 
-  // ── Stock in: step 3, print tags ────────────────────────────────────────
+  // ── Purchase: step 3, print tags ────────────────────────────────────────
   function printerCard() {
     if (!RP.supported) {
       return `<section class="card printer-card"><div class="row nowrap"><span class="p-icon">${ICON.printer}</span>
@@ -961,7 +984,7 @@
     const tags = S.tags;
     if (tags && tags.stage === 'done') return tagsDone(tags);
     const body = tags && tags.codes.length ? tagList(tags) : tagEmpty();
-    return `<section class="screen">${switcher('record')}${topBar('Stock in', { sub: 'Step 3 of 3 · Print tags', back: 'record' })}${steps(3)}${notesFor('record')}${body}</section>`;
+    return `<section class="screen">${switcher('record')}${purchaseTop('record', { sub: 'Step 3 of 3 · Print tags', back: 'record' })}${steps(3)}${notesFor('record')}${body}</section>`;
   };
 
   function tagList(tags) {
@@ -1018,7 +1041,7 @@
 
   function tagsDone(tags) {
     const n = tags.codes.length;
-    return `<section class="screen">${switcher('record')}${topBar('Stock in', { sub: 'All three steps done' })}${steps(4)}
+    return `<section class="screen">${switcher('record')}${purchaseTop('record', { sub: 'All three steps done' })}${steps(4)}
       <div class="card stack done-card"><div class="done-mark">${ICON.check}</div>
         <h2 class="mid">${count(n, 'tag')} printed</h2>
         <p>Pin each tag on with the tag gun. A design goes on the website once it also has a photo.</p></div>
@@ -1039,7 +1062,7 @@
     return `${code} added`;
   }
 
-  // ── Stock in: website photos ────────────────────────────────────────────
+  // ── Purchase: website photos ────────────────────────────────────────────
   SCREENS.photos = () => {
     const need = ((S.home && S.home.attention) || []).find((a) => a.kind === 'photo');
     const list = need ? need.products : [];
@@ -1077,6 +1100,219 @@
     } catch (e) {
       toast(e.message, true);
     }
+  }
+
+  // ── Purchase: Return, goods going back to a supplier ──────────────────
+  // Scan the pieces going back. The server checks each one and says whose it
+  // is and what it cost (this phone's stock list has neither), so a return
+  // needs the internet. One supplier per return: the one on the pieces'
+  // bills, or for pieces with no bill, the one picked from the list. Then the
+  // reason, a check, and the return gets its number. It can be undone today.
+  const retSupplier = (R) => (R.items.find((i) => i.supplier) || {}).supplier || '';
+  const retTo = (R) => retSupplier(R) || R.supplier;
+  const retTotal = (R) => R.items.reduce((s, i) => s + (i.cost_paise || 0), 0);
+  const retOffline = () => alertBox('warn', 'Offline', 'A return needs the internet: each piece is checked with the server. Try again when the phone is back online.');
+  let savingReturn = false;
+
+  function retRow(i, removable) {
+    const detail = [sizeText(i.size), i.supplier || 'No supplier bill', i.bill_no ? `bill ${i.bill_no}` : '', i.missing ? 'was marked missing' : ''].filter(Boolean).join(' · ');
+    return `<div class="cart-item">
+        <span class="what"><span><span class="code">${esc(i.code)}</span> ${esc(i.title)}</span>
+          <span class="small muted">${esc(detail)}</span></span>
+        <span class="num-col"><span class="price">${inr(i.cost_paise)}</span><span class="small muted">cost</span></span>
+        ${removable ? `<button class="remove" data-act="unret" data-code="${esc(i.code)}" aria-label="Remove ${esc(i.code)}">×</button>` : ''}
+      </div>`;
+  }
+
+  // For pieces with no supplier bill: the shop's suppliers, latest bill first.
+  function retSupplierPicks(R) {
+    const names = S.suppliers;
+    if (!names.length) return alertBox('warn', 'No suppliers on this phone yet', 'Update the stock list in Master, Settings, then try again.');
+    const top = names.slice(0, 6);
+    const rest = names.slice(6);
+    const picked = R.supplier && !top.some((n) => sameName(n, R.supplier)) ? R.supplier : '';
+    return `<section class="stack tight" aria-labelledby="ret-to">
+        <span class="field-label" id="ret-to">${R.items.length === 1 ? 'This piece has' : 'These pieces have'} no supplier bill. Which supplier are they going back to?</span>
+        <div class="picks" role="group" aria-labelledby="ret-to">
+          ${top.map((n) => `<button class="pick" data-act="retSupplier" data-name="${esc(n)}" aria-pressed="${sameName(n, R.supplier)}">${esc(n)}</button>`).join('')}
+        </div>
+        ${rest.length ? `<label class="field"><span>Someone else on the list</span><select data-bind="ret.supplier">
+          <option value=""${picked ? '' : ' selected'}>Choose…</option>
+          ${rest.map((n) => `<option value="${esc(n)}"${sameName(n, picked) ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select></label>` : ''}
+      </section>`;
+  }
+
+  function recentReturns() {
+    const { data, error } = S.retList;
+    let body;
+    if (error) body = `<p class="small muted">${esc(error)}</p>`;
+    else if (!data) body = `<p class="small muted">${S.online ? 'Loading…' : 'Shown when the phone is online.'}</p>`;
+    else if (!data.returns.length) body = '<p class="muted small">Nothing has gone back to a supplier yet.</p>';
+    else {
+      body = `<div class="list">${data.returns.map((r) => {
+        const ask = S.ui.retUndo === r.id;
+        const line = [fmtDay(r.at, { day: 'numeric', month: 'short' }), count(r.pieces, 'piece'), r.cancelled ? 'Undone' : '', r.note].filter(Boolean).join(' · ');
+        return `<div class="item"><span class="what"><span><span class="code">${esc(r.return_no)}</span> ${esc(r.supplier)}</span>
+            <span class="small muted">${esc(line)}</span>
+            ${ask ? `<span class="confirm" role="alertdialog" aria-label="Undo this return"><strong>Undo return ${esc(r.return_no)}?</strong>
+              <span class="small">Its ${count(r.pieces, 'piece')} go back into stock where they were.</span>
+              <span class="row"><button class="btn btn-danger btn-small" data-act="retUndo" data-id="${esc(r.id)}"${S.online ? '' : ' disabled'}>Undo it</button>
+              <button class="btn btn-small" data-act="retUndoNo">Keep it</button></span></span>`
+              : r.can_undo ? `<span class="row"><button class="btn btn-quiet btn-small" data-act="retUndoAsk" data-id="${esc(r.id)}">Undo</button></span>` : ''}</span>
+          <span class="num-col"><span class="price${r.cancelled ? ' muted' : ''}">${inr(r.total_cost_paise)}</span></span></div>`;
+      }).join('')}</div>
+      <p class="small muted">A return can be undone on the day it was made.</p>`;
+    }
+    return `<section class="stack tight" aria-labelledby="ret-recent"><h2 class="section-title" id="ret-recent">Recent returns</h2>${body}</section>`;
+  }
+
+  SCREENS.return = () => {
+    const R = S.ret;
+    const head = `${switcher('record')}${purchaseTop('return')}`;
+    if (R.done) return returnDone(head, R.done);
+    const to = retTo(R);
+    const total = retTotal(R);
+    const n = R.items.length;
+    if (R.confirm && n && to) {
+      return `<section class="screen">${head}
+        <div class="card stack">
+          <h2 class="mid">Send ${count(n, 'piece')} back to ${esc(to)}?</h2>
+          <div class="cart">${R.items.map((i) => retRow(i, false)).join('')}</div>
+          <div class="total"><span class="muted">Cost</span><strong>${inr(total)}</strong></div>
+          ${R.note ? `<p><span class="muted">Why:</span> ${esc(R.note)}</p>` : ''}
+          <p class="small muted">They come off the stock list and the website. If it is a mistake, it can be undone today.</p>
+        </div>
+        ${S.online ? '' : retOffline()}
+        <div class="sticky-foot">
+          <button class="btn btn-primary btn-block btn-big" data-act="saveReturn" id="save-return"${savingReturn ? ' disabled' : ''}>${savingReturn ? 'Saving…' : 'Yes, send them back'}</button>
+          <button class="btn btn-quiet" data-act="retEdit">Change something</button>
+        </div>
+      </section>`;
+    }
+    const fromBill = retSupplier(R);
+    const supplier = !n ? '' : fromBill
+      ? `<p>Going back to <strong>${esc(fromBill)}</strong>, from ${n === 1 ? 'its' : 'their'} supplier bill.</p>`
+      : retSupplierPicks(R);
+    return `<section class="screen">${head}
+      ${S.online ? '' : retOffline()}
+      ${scanBox('Scan a tag, or type its code', true)}
+      <section class="stack tight" aria-labelledby="ret-h">
+        <h2 class="section-title" id="ret-h">${n ? `${count(n, 'piece')} going back` : 'Going back to the supplier'}</h2>
+        ${n ? `<div class="cart">${R.items.map((i) => retRow(i, true)).join('')}</div>` : `<div class="empty-cart"><p>Scan the tag on each piece going back to the supplier.</p>
+          <p class="small muted">Only pieces in stock can go back, all from one supplier.</p></div>`}
+      </section>
+      ${supplier}
+      ${n ? `<label class="field"><span>Why are they going back?</span>
+        <input type="text" autocomplete="off" maxlength="200" placeholder="Optional, e.g. stitching fault" value="${esc(R.note || '')}" data-bind="ret.note"></label>` : recentReturns()}
+      <div class="sticky-foot">
+        <div class="total"><span class="muted">Cost</span><strong>${inr(total)}</strong></div>
+        <span class="small muted">${n ? `${count(n, 'piece')}${to ? ` to ${esc(to)}` : ''}` : 'Scan a tag to start'}</span>
+        <button class="btn btn-primary btn-block btn-big" data-act="retNext" ${n && to ? '' : 'disabled'}>Check the return</button>
+      </div>
+    </section>`;
+  };
+
+  function returnDone(head, r) {
+    const ask = S.ui.retUndo === r.id;
+    const undo = r.cancelled ? '' : !r.can_undo ? '' : ask
+      ? `<div class="confirm" role="alertdialog" aria-label="Undo this return"><strong>Undo return ${esc(r.return_no)}?</strong>
+          <p class="small">Its ${count(r.pieces, 'piece')} go back into stock where they were.</p>
+          <div class="row"><button class="btn btn-danger btn-small" data-act="retUndo" data-id="${esc(r.id)}"${S.online ? '' : ' disabled'}>Undo it</button>
+          <button class="btn btn-small" data-act="retUndoNo">Keep it</button></div></div>`
+      : `<button class="btn btn-quiet btn-block" data-act="retUndoAsk" data-id="${esc(r.id)}">Undo this return</button>`;
+    const codes = r.items.map((i) => i.code);
+    return `<section class="screen">${head}
+      <div class="card stack done-card">
+        ${r.cancelled ? '' : `<div class="done-mark">${ICON.check}</div>`}
+        <h2 class="mid">${r.cancelled ? `Return ${esc(r.return_no)} undone` : `Return ${esc(r.return_no)} saved`}</h2>
+        <p>${count(r.pieces, 'piece')} ${r.cancelled ? (r.pieces === 1 ? 'was going' : 'were going') : 'going'} back to <strong>${esc(r.supplier)}</strong> · cost ${inr(r.total_cost_paise)}</p>
+        ${r.note ? `<p><span class="muted">Why:</span> ${esc(r.note)}</p>` : ''}
+        <div class="cart">${r.items.map((i) => retRow({ ...i, supplier: r.supplier }, false)).join('')}</div>
+        <p class="small muted">${esc(codes.join(', '))} ${r.cancelled ? `${codes.length === 1 ? 'is' : 'are'} back in stock.` : `${codes.length === 1 ? 'is' : 'are'} off the stock list and the website.`}</p>
+      </div>
+      <button class="btn btn-primary btn-block btn-big" data-act="nextReturn">Start another return</button>
+      ${undo}
+    </section>`;
+  }
+
+  async function loadReturns() {
+    if (!S.online) return;
+    try {
+      S.retList = { data: await api('/team/api/returns'), error: '' };
+    } catch (e) {
+      S.retList = { data: S.retList.data, error: e.message };
+    }
+    if (route() === 'return' && !busyTyping()) render();
+  }
+
+  // A scan on the Return screen: ask the server about the piece.
+  function retScan(code) {
+    if (S.ret.done) { S.ret = freshRet(); S.ui.retUndo = null; }
+    const R = S.ret;
+    R.confirm = false;
+    if (R.items.some((i) => i.code === code)) return fail(`${code} is already in this return.`);
+    if (navigator.onLine === false) return fail('A return needs the internet. Try again when the phone is back online.');
+    api(`/team/api/returns/piece/${encodeURIComponent(code)}`).then((p) => {
+      const X = S.ret; // the screen may have moved on meanwhile
+      if (X.items.some((i) => i.code === p.code)) return;
+      const from = retSupplier(X);
+      if (p.supplier && from && !sameName(p.supplier, from)) {
+        fail(`${p.code} is from ${p.supplier}. This return is for ${from}. Send each supplier's pieces back on their own.`);
+        return;
+      }
+      if (p.supplier && !from && X.supplier && !sameName(p.supplier, X.supplier)) {
+        fail(`${p.code} is from ${p.supplier}, not ${X.supplier}. Send each supplier's pieces back on their own.`);
+        return;
+      }
+      X.items.push(p);
+      X.ref = null; // a different return now: it gets a new reference
+      save('ret');
+      beep(true);
+      render();
+    }).catch((e) => { fail(e.message); });
+    return 'Checking…';
+  }
+
+  async function saveReturn(el) {
+    const R = S.ret;
+    if (savingReturn || !R.items.length) return;
+    if (!retTo(R)) { R.confirm = false; render(); toast('Pick the supplier they are going back to.', true); return; }
+    if (navigator.onLine === false) { toast('A return needs the internet. Try again when the phone is back online.', true); return; }
+    if (!R.ref) { R.ref = newRef(); save('ret'); } // a retry after a lost answer sends the same reference
+    savingReturn = true;
+    el.disabled = true;
+    el.textContent = 'Saving…';
+    try {
+      const done = await api('/team/api/returns', {
+        method: 'POST',
+        json: { ref: R.ref, codes: R.items.map((i) => i.code), supplier: retSupplier(R) ? '' : R.supplier, note: String(R.note || '').trim() },
+      });
+      S.ret = { ...freshRet(), done };
+      S.ui.retUndo = null;
+      save('ret');
+      syncNow({ home: false }); // the pieces leave this phone's stock list
+      loadReturns();
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      savingReturn = false;
+    }
+    render();
+  }
+
+  async function undoReturn(id) {
+    if (!S.online) { toast('Undoing a return needs the internet.', true); return; }
+    try {
+      const r = await api(`/team/api/returns/${encodeURIComponent(id)}/undo`, { method: 'POST', json: {} });
+      if (S.ret.done && S.ret.done.id === r.id) { S.ret.done = r; save('ret'); }
+      toast(`Return ${r.return_no} is undone. Its pieces are back in stock.`);
+      syncNow({ home: false });
+      loadReturns();
+    } catch (e) {
+      toast(e.message, true);
+    }
+    S.ui.retUndo = null;
+    render();
   }
 
   // ── Sale ──────────────────────────────────────────────────────────────
@@ -1314,7 +1550,7 @@
     if (S.sell.done) S.sell.done = null; // a scan on the "sale saved" screen starts the next customer
     const p = S.pieces[code];
     if (!p) return fail(`${code} is not in the stock list on this phone.`);
-    if (p.st === 'SOLD') return fail(`${code} is already sold.`);
+    if (isGone(p)) return fail(goneNote(code, p));
     if (S.sell.items.some((i) => i.code === code)) return fail(`${code} is already in this sale.`);
     if (!S.sell.items.length && S.sell.where == null) {
       const show = showByLocation(p.l);
@@ -1490,7 +1726,7 @@
     const X = S.exch;
     const p = S.pieces[code];
     if (!p) return fail(`${code} is not in the stock list on this phone.`);
-    if (p.st === 'SOLD') return fail(`${code} is already sold.`);
+    if (isGone(p)) return fail(goneNote(code, p));
     if (X.items.some((i) => i.code === code)) return fail(`${code} is already in this exchange.`);
     X.items.push({ code, price: p.p });
     save('exch');
@@ -1545,7 +1781,7 @@
         <p class="muted">Inventory, suppliers, customers, exhibitions, business stats and the website's visitors.</p></div>
       ${body}
       <p class="small muted center">Master locks again after 10 minutes without use.</p>
-      <p class="small center"><a href="/team">Looking for Stock in or Sale?</a></p>
+      <p class="small center"><a href="/team">Looking for Purchase or Sale?</a></p>
     </section>`;
   }
 
@@ -1561,7 +1797,7 @@
       attention.push(listRow({
         act: a.kind === 'missing' ? 'invMissing' : (target || a.kind === 'old' ? 'go' : null), to: a.kind === 'old' ? 'stats' : target,
         href: { photo: '/team#photos', tags: '/team#tags' }[a.kind] || null,
-        title: a.title, detail: a.kind === 'photo' ? `${a.detail} · opens Stock in` : a.detail,
+        title: a.title, detail: a.kind === 'photo' ? `${a.detail} · opens Purchase` : a.detail,
         dot: a.kind === 'missing' ? 'bad' : (record ? 'off' : 'warn'),
       }));
     });
@@ -1594,7 +1830,7 @@
   };
 
   // ── Master: inventory ─────────────────────────────────────────────────
-  const STATUS_NAME = { IN_STOCK: 'In stock', SOLD: 'Sold', MISSING: 'Missing' };
+  const STATUS_NAME = { IN_STOCK: 'In stock', SOLD: 'Sold', MISSING: 'Missing', RETURNED: 'Returned' };
 
   function invSub() {
     const d = S.inv.data;
@@ -1648,7 +1884,7 @@
 
   SCREENS.inventory = () => {
     const inv = S.inv;
-    const statuses = [['IN_STOCK', 'In stock'], ['SOLD', 'Sold'], ['MISSING', 'Missing'], ['', 'All']];
+    const statuses = [['IN_STOCK', 'In stock'], ['SOLD', 'Sold'], ['MISSING', 'Missing'], ['RETURNED', 'Returned'], ['', 'All']];
     return `<section class="screen">
       ${switcher('master')}
       ${topBar('Inventory', { back: 'master', sub: `<span id="inv-sub">${esc(invSub())}</span>` })}
@@ -1694,6 +1930,8 @@
     const dr = cur.draft || {};
     const val = (name, fallback) => esc(name in dr ? dr[name] : fallback);
     const sold = p.status === 'SOLD';
+    const returned = p.status === 'RETURNED';
+    const gone = sold || returned; // not on a rack: no place, status or tag to change
     const places = (p.places || []).slice();
     if (p.location_id && !places.some((x) => String(x.id) === String(p.location_id))) {
       places.unshift({ id: p.location_id, name: `${p.place || 'Where it was'} (closed)` });
@@ -1702,7 +1940,9 @@
     const statusNow = 'status' in dr ? dr.status : p.status;
     const bill = p.supplier_bill;
     const saving = S.ui.pieceBusy;
-    const soldLine = sold ? `Sold${p.sold ? ` on ${longDay(p.sold)}` : ''}${p.sale && p.sale.bill_no ? ` · bill ${esc(p.sale.bill_no)}` : ''}` : '';
+    const went = p.supplier_return;
+    const soldLine = sold ? `Sold${p.sold ? ` on ${longDay(p.sold)}` : ''}${p.sale && p.sale.bill_no ? ` · bill ${esc(p.sale.bill_no)}` : ''}`
+      : returned ? `Went back to ${esc(went ? went.supplier : 'the supplier')}${went ? ` on ${longDay(went.at)} · return ${esc(went.return_no)}` : ''}` : '';
     const msg = cur.msg ? `<p class="small${cur.msg.bad ? ' error' : ''}" role="status">${esc(cur.msg.text)}</p>` : '';
     const edit = `<form class="card stack" data-form="piece" data-code="${pc}" novalidate aria-label="Change this piece">
       <h2 class="section-title">Change this piece</h2>
@@ -1717,7 +1957,7 @@
       <label class="field"><span>Supplier</span><input type="text" name="supplier" list="piece-suppliers" value="${val('supplier', p.supplier || '')}" autocomplete="off"${bill ? '' : ' disabled'}>
         <datalist id="piece-suppliers">${(p.suppliers || []).map((n) => `<option value="${esc(n)}"></option>`).join('')}</datalist>
         ${bill && bill.pieces > 1 ? `<span class="small muted">Changes the supplier for all ${count(bill.pieces, 'piece')} on bill ${esc(bill.bill_no || '')}.</span>` : ''}</label>
-      ${sold ? `<div class="kv"><span class="small muted">Status</span><span>${soldLine}</span></div>` : `<div class="grid-2">
+      ${gone ? `<div class="kv"><span class="small muted">Status</span><span>${soldLine}</span></div>` : `<div class="grid-2">
         <label class="field"><span>Where it is</span><select name="location_id">${places.map((x) => `<option value="${esc(x.id)}"${String(x.id) === String(placeNow) ? ' selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>
         <label class="field"><span>Status</span><select name="status">${[['IN_STOCK', 'In stock'], ['MISSING', 'Missing']].map(([v, label]) => `<option value="${v}"${statusNow === v ? ' selected' : ''}>${label}</option>`).join('')}</select></label>
       </div>`}
@@ -1745,7 +1985,7 @@
         ${w.on && w.page_url ? `<a class="btn btn-block" href="${esc(w.page_url)}" target="_blank" rel="noopener">See it on the website</a>` : ''}
       </section>`;
 
-    const tag = !sold && p.tag_printed
+    const tag = !gone && p.tag_printed
       ? `<button class="btn btn-block" data-act="pieceReprint" data-code="${pc}"${S.online && !saving ? '' : ' disabled'}>${ICON.printer}Print a new tag</button>` : '';
     const when = (at) => new Date(at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
     const hist = (p.history || []).length
@@ -1818,7 +2058,7 @@
   }
 
   async function reprintPiece(code) {
-    const ok = await postPiece(code, { reprint_tag: true }, 'A new tag is waiting in Stock in, under Print tags.');
+    const ok = await postPiece(code, { reprint_tag: true }, 'A new tag is waiting in Purchase, under Print tags.');
     if (!ok || !S.pieces[code]) return;
     if (!S.tags || S.tags.stage === 'done') S.tags = { codes: [], stage: 'list' };
     if (!S.tags.codes.includes(code)) S.tags.codes.push(code);
@@ -1983,6 +2223,7 @@
         ${row(`At cost, ${r.is_current ? 'now' : esc(fmtBillDate(r.last_day))}`, inr(end.cost_paise))}
         ${row('Pieces', end.pieces.toLocaleString('en-IN'))}
         ${row('Unsold 90+ days', `${count(end.old_pieces, 'piece')} · ${inr(end.old_cost_paise)}`)}
+        ${r.returned && r.returned.pieces ? row(`Sent back to suppliers in ${esc(short)}`, `${count(r.returned.pieces, 'piece')} · ${inr(r.returned.cost_paise)}`) : ''}
       </section>`;
     const oldest = r.oldest.length ? `<section class="stack tight" aria-labelledby="st-old"><h2 class="section-title" id="st-old">Oldest unsold pieces</h2>
         <div class="list">${r.oldest.map((p) => `<button type="button" class="item item-btn" data-act="go" data-to="piece-${esc(p.code)}"><span class="what">
@@ -2214,13 +2455,13 @@
     const { data, error } = S.sup;
     let body;
     if (!data) body = error ? alertBox('bad', 'Could not load the suppliers', error) : '<p class="muted small">Loading…</p>';
-    else if (!data.length) body = '<p class="muted">No supplier bills yet. They appear here once stock comes in from a bill in Stock in.</p>';
+    else if (!data.length) body = '<p class="muted">No supplier bills yet. They appear here once stock comes in from a bill in Purchase.</p>';
     else {
       body = `<div class="list">${data.map((s) => `<button type="button" class="item item-btn" data-act="invSearch" data-q="${esc(s.name)}"><span class="what"><strong>${esc(s.name)}</strong>
-          <span class="small muted">${esc(`${count(s.bills, 'bill')} · paid ${inr(s.bought_cost_paise)}`)}</span>
-          <span class="small">${esc(`${s.sold} of ${s.bought} sold (${s.sold_pct}%) · ${s.in_stock} in stock${s.missing ? ` · ${s.missing} missing` : ''}`)}</span></span>
+          <span class="small muted">${esc(`${count(s.bills, 'bill')} · paid ${inr(s.bought_cost_paise)}${s.returned ? ` · sent back ${inr(s.returned_cost_paise)}` : ''}`)}</span>
+          <span class="small">${esc(`${s.sold} of ${s.bought} sold (${s.sold_pct}%) · ${s.in_stock} in stock${s.missing ? ` · ${s.missing} missing` : ''}${s.returned ? ` · ${s.returned} returned` : ''}`)}</span></span>
         <span class="num-col"><span class="price">${inr(s.sales_paise)}</span><span class="small muted">${s.margin_pct === null ? 'no sales yet' : `margin ${Math.round(s.margin_pct)}%`}</span></span>${ICON.chevron}</button>`).join('')}</div>
-        <p class="small muted">The amount is what their pieces sold for. Margin is that, less what the pieces cost. Open a supplier to see their pieces.</p>`;
+        <p class="small muted">The amount is what their pieces sold for. Margin is that, less what the pieces cost. Sent back is what the pieces returned to them cost. Open a supplier to see their pieces.</p>`;
     }
     return `<section class="screen">${topBar('Suppliers', { back: 'master', sub: data ? esc(count(data.length, 'supplier')) : '' })}${body}</section>`;
   };
@@ -2472,6 +2713,7 @@
       let note = '';
       if (!p) note = '<span class="error">Not in the stock list</span>';
       else if (p.st === 'SOLD') note = '<span class="error">Already sold</span>';
+      else if (p.st === 'RETURNED') note = '<span class="error">Went back to the supplier</span>';
       else if (out && p.l === show.location_id) note = 'Already at the show';
       else note = esc(`from ${locName(p.l)}`);
       return `<div class="item"><span class="what"><span><span class="code">${esc(c)}</span> ${esc(p ? p.t : '')}</span><span class="small muted">${note}</span></span>
@@ -2497,7 +2739,7 @@
     const p = S.pieces[code];
     S.scan.codes.push(code);
     save('scan');
-    if (!p || p.st === 'SOLD') { beep(false); render(); return `${code}: check this one`; }
+    if (!p || isGone(p)) { beep(false); render(); return `${code}: check this one`; }
     beep(true);
     render();
     return `${code} scanned`;
@@ -2514,8 +2756,8 @@
         <button class="btn btn-primary" type="submit">Save shop details</button></form>
       <section class="card soft stack"><h2 class="section-title">Two addresses</h2>
         <p class="small"><strong>www.rangoli-boutique.com/master</strong> is this Master. On the shop laptop it opens with more room, with the same sections.</p>
-        <p class="small"><strong>www.rangoli-boutique.com/team</strong> is Stock in and Sale, for everyone in the shop. It never shows Master.</p>
-        <a class="btn" href="/team">Open Stock in and Sale</a></section>
+        <p class="small"><strong>www.rangoli-boutique.com/team</strong> is Purchase and Sale, for everyone in the shop. It never shows Master.</p>
+        <a class="btn" href="/team">Open Purchase and Sale</a></section>
       <section class="stack tight"><h2 class="section-title">This phone</h2>
         <p class="small muted">Stock list updated ${S.since ? esc(fmtDay(S.since, { day: 'numeric', month: 'short' }) + ' ' + fmtTime(S.since)) : 'never'} · ${count(Object.keys(S.pieces).length, 'piece')} known · ${count(S.outbox.length, 'change')} waiting</p>
         <button class="btn" data-act="fullSync">Update the stock list now</button>
@@ -2536,6 +2778,7 @@
     if (!code) return '';
     const screen = route();
     if (screen === 'exchange') return exchScan(raw); // may be a bill number or a name
+    if (screen === 'return') return retScan(code); // the server knows whose it is
     if (screen === 'photos') return photoLookup(code);
     if (screen === 'inventory') return invLookup(code);
     if (!S.pieces[code] && S.online) {
@@ -2563,7 +2806,7 @@
     if (screen === 'record' && !S.bill && !S.ui.read) { const r = addTag(code); go('tags'); return r; }
     const p = S.pieces[code];
     if (!p) return fail(`${code} is not in the stock list.`);
-    toast(`${code} · ${pieceLine(p)} · ${inr(p.p)} · ${p.st === 'SOLD' ? 'sold' : locName(p.l)}`);
+    toast(`${code} · ${pieceLine(p)} · ${inr(p.p)} · ${p.st === 'SOLD' ? 'sold' : p.st === 'RETURNED' ? 'went back to the supplier' : locName(p.l)}`);
     return code;
   }
 
@@ -2855,6 +3098,24 @@
       go('tags');
     },
 
+    unret: (d) => { S.ret.items = S.ret.items.filter((i) => i.code !== d.code); S.ret.ref = null; S.ret.confirm = false; save('ret'); render(); },
+    retSupplier: (d) => { S.ret.supplier = d.name; save('ret'); render(); },
+    retNext: () => {
+      const R = S.ret;
+      if (!R.items.length) return;
+      if (!retTo(R)) { toast('Pick the supplier they are going back to.', true); return; }
+      R.confirm = true;
+      save('ret');
+      if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+      render();
+    },
+    retEdit: () => { S.ret.confirm = false; save('ret'); render(); },
+    saveReturn: (d, el) => saveReturn(el),
+    nextReturn: () => { S.ret = freshRet(); S.ui.retUndo = null; save('ret'); render(); loadReturns(); },
+    retUndoAsk: (d) => { S.ui.retUndo = parseInt(d.id, 10); render(); },
+    retUndoNo: () => { S.ui.retUndo = null; render(); },
+    retUndo: (d) => undoReturn(d.id),
+
     dropReadError: () => { S.ui.readError = ''; render(); },
     manualBill: () => {
       S.ui.readError = '';
@@ -2994,7 +3255,7 @@
     cancelScan: () => { const id = S.scan.exhibition_id; S.scan = null; save('scan'); go(`exhibition-${id}`); },
     finishScan: () => {
       const scan = S.scan;
-      const codes = scan.codes.filter((c) => S.pieces[c] && S.pieces[c].st !== 'SOLD');
+      const codes = scan.codes.filter((c) => S.pieces[c] && !isGone(S.pieces[c]));
       if (codes.length) queue({ ref: newRef(), kind: 'move', at: nowIso(), to_location_id: scan.to, codes });
       toast(`${count(codes.length, 'piece')} ${scan.mode === 'out' ? 'taken to the show' : 'back in the shop'}.`);
       S.scan = null; save('scan');
@@ -3386,6 +3647,7 @@
     if (name === 'tags') {
       if (RP.supported && RP.settings.deviceId && RP.state.status === 'idle') RP.reconnect(); // the printer chosen before
     }
+    if (name === 'return') loadReturns();
     syncNow({ home: true });
   }
 

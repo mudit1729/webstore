@@ -39,7 +39,7 @@
     return `${day(start)} – ${day(end)}`;
   };
   const clock = () => new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit' });
-  const STATUS = { IN_STOCK: 'In stock', SOLD: 'Sold', MISSING: 'Missing' };
+  const STATUS = { IN_STOCK: 'In stock', SOLD: 'Sold', MISSING: 'Missing', RETURNED: 'Returned' };
 
   // background: a refresh nobody asked for, which doesn't keep Master unlocked.
   async function api(path, body, background) {
@@ -140,7 +140,7 @@
       <div class="kpi"><span class="kpi-label">Sales</span><span class="kpi-value">${inr(r.sales_paise)}</span>
         <span class="kpi-sub">${count(r.pieces_sold, 'piece')} sold on ${count(r.bills, 'bill')}${r.exchanges ? ` · ${count(r.exchanges, 'exchange')}` : ''}</span></div>
       <div class="kpi"><span class="kpi-label">Stock at cost, ${esc(endLabel)}</span><span class="kpi-value">${inr(end.cost_paise)}</span>
-        <span class="kpi-sub">${count(end.pieces, 'piece')}${r.stock_start.pieces || change ? ` · ${change >= 0 ? 'up' : 'down'} ${inr(Math.abs(change))} since ${esc(day(r.first_day))}` : ''}</span></div>
+        <span class="kpi-sub">${count(end.pieces, 'piece')}${r.stock_start.pieces || change ? ` · ${change >= 0 ? 'up' : 'down'} ${inr(Math.abs(change))} since ${esc(day(r.first_day))}` : ''}${r.returned && r.returned.pieces ? ` · ${count(r.returned.pieces, 'piece')} sent back to suppliers, ${inr(r.returned.cost_paise)}` : ''}</span></div>
       <div class="kpi"><span class="kpi-label">Unsold 90+ days</span><span class="kpi-value">${count(end.old_pieces, 'piece')}</span>
         <span class="kpi-sub">${inr(end.old_cost_paise)} at cost</span></div>
     </section>`;
@@ -240,7 +240,7 @@
       <form class="filters" data-form="pieces" role="search">
         <label class="field grow"><span>Search</span><input type="search" name="q" placeholder="Code, name, supplier or size" value="${esc(filters.q)}" autocomplete="off"></label>
         <label class="field"><span>Status</span><select name="status">
-          ${[['IN_STOCK', 'In stock'], ['SOLD', 'Sold'], ['MISSING', 'Missing'], ['', 'All']].map(([v, l]) => `<option value="${v}"${filters.status === v ? ' selected' : ''}>${l}</option>`).join('')}
+          ${[['IN_STOCK', 'In stock'], ['SOLD', 'Sold'], ['MISSING', 'Missing'], ['RETURNED', 'Returned'], ['', 'All']].map(([v, l]) => `<option value="${v}"${filters.status === v ? ' selected' : ''}>${l}</option>`).join('')}
         </select></label>
         <label class="field"><span>Place</span><select name="place" id="place"><option value="">All places</option></select></label>
       </form>
@@ -312,7 +312,8 @@
   }
 
   function drawPiece() {
-    const d = piece, w = d.website, sold = d.status === 'SOLD';
+    const d = piece, w = d.website, sold = d.status === 'SOLD', returned = d.status === 'RETURNED';
+    const went = d.supplier_return;
     const msg = pieceMsg ? `<p id="pc-msg" class="msg small ${pieceMsg.bad ? 'bad' : 'ok'}" role="status">${esc(pieceMsg.text)}</p>` : '<p id="pc-msg" class="msg small" role="status"></p>';
     const bill = d.supplier_bill;
     const places = (d.places || []).slice();
@@ -321,10 +322,12 @@
     if (d.location_id && !places.some((p) => String(p.id) === String(d.location_id))) {
       places.unshift({ id: d.location_id, name: `${d.place || 'Where it was'} (closed)` });
     }
-    const where = sold ? `<div class="field"><span>Where it is</span><p>Sold, so not on a rack</p></div>`
+    const where = sold || returned ? `<div class="field"><span>Where it is</span><p>${sold ? 'Sold' : 'Gone back to the supplier'}, so not on a rack</p></div>`
       : `<label class="field"><span>Where it is</span><select name="location_id">${places.map((p) => `<option value="${esc(p.id)}"${String(p.id) === String(d.location_id) ? ' selected' : ''}>${esc(p.name)}${p.active === false ? ' (closed)' : ''}</option>`).join('')}</select></label>`;
     const status = sold
       ? `<div class="field"><span>Status</span><p>${d.sale ? `Sold on bill <button type="button" class="linkbtn" data-act="openSale" data-id="${esc(d.sale.id)}">${esc(d.sale.bill_no)}</button>` : 'Sold'}${d.sold ? ` · ${esc(dayYear(d.sold))}` : ''}</p></div>`
+      : returned
+        ? `<div class="field"><span>Status</span><p>Went back to ${esc(went ? went.supplier : 'the supplier')}${went ? ` on return ${esc(went.return_no)} · ${esc(istDay(went.at))}` : ''}</p></div>`
       : `<label class="field"><span>Status</span><select name="status"><option value="IN_STOCK"${d.status === 'IN_STOCK' ? ' selected' : ''}>In stock</option><option value="MISSING"${d.status === 'MISSING' ? ' selected' : ''}>Missing</option></select></label>`;
     const supplierHint = bill && bill.pieces > 1 ? `Changing it changes the supplier for all ${num(bill.pieces)} pieces on this supplier bill.` : '';
     const history = d.history && d.history.length
@@ -376,7 +379,7 @@
         <div class="row"><button class="btn btn-primary" type="submit">Save changes</button>${msg}</div>
       </form>`)}
       ${websitePanel}
-      ${panel('pc-tag', 'Tag', d.tag_printed
+      ${returned ? '' : panel('pc-tag', 'Tag', d.tag_printed
         ? `<p class="small">A tag has been printed for this piece. If it is lost or wrong, ask for a new one. It then shows under Print tags on the phone.</p>
            <div><button class="btn btn-small" type="button" data-act="reprint">Print a new tag</button> <span id="pc-tag-msg" class="msg small" role="status"></span></div>`
         : '<p class="small muted">No tag has been printed for this piece yet. Print it from the phone.</p>')}
@@ -662,11 +665,12 @@
       const { suppliers } = await api('/team/api/reports/suppliers');
       if (current !== 'suppliers') return;
       const body = suppliers.length ? `<div class="table-wrap panel flush"><table>
-        <thead><tr><th scope="col">Supplier</th><th scope="col" class="r">Bills</th><th scope="col" class="r">Bought</th><th scope="col" class="r">Paid</th><th scope="col" class="r">Sold</th><th scope="col">Sold so far</th><th scope="col" class="r">In stock</th><th scope="col" class="r">Missing</th><th scope="col" class="r">Sales</th><th scope="col" class="r">Margin</th></tr></thead>
+        <thead><tr><th scope="col">Supplier</th><th scope="col" class="r">Bills</th><th scope="col" class="r">Bought</th><th scope="col" class="r">Paid</th><th scope="col" class="r">Sent back</th><th scope="col" class="r">Sold</th><th scope="col">Sold so far</th><th scope="col" class="r">In stock</th><th scope="col" class="r">Missing</th><th scope="col" class="r">Sales</th><th scope="col" class="r">Margin</th></tr></thead>
         <tbody>${suppliers.map((s) => `<tr><td><button type="button" class="linkbtn" data-act="supplierPieces" data-name="${esc(s.name)}" aria-label="${esc(s.name)}'s pieces">${esc(s.name)}</button></td><td class="r">${num(s.bills)}</td><td class="r">${num(s.bought)}</td><td class="r">${inr(s.bought_cost_paise)}</td>
+          <td class="r">${s.returned ? `${num(s.returned)} <span class="muted small">${inr(s.returned_cost_paise)}</span>` : '—'}</td>
           <td class="r">${num(s.sold)}</td><td>${bar(s.sold_pct)}</td><td class="r">${num(s.in_stock)}</td><td class="r">${s.missing ? num(s.missing) : '—'}</td>
           <td class="r">${inr(s.sales_paise)}</td><td class="r">${s.margin_pct === null ? '—' : `${inr(s.margin_paise)} <span class="muted small">${Math.round(s.margin_pct)}%</span>`}</td></tr>`).join('')}</tbody></table></div>
-        ${note('Every bill added in the app. Margin is what the sold pieces brought in, less what they cost. Click a supplier to see their pieces.')}`
+        ${note('Every bill added in the app. Sent back is the pieces returned to the supplier and what they cost. Margin is what the sold pieces brought in, less what they cost. Click a supplier to see their pieces.')}`
         : note('No supplier bills yet. They appear here once stock is added from a bill on the phone.');
       view.innerHTML = `<div class="dash-title"><h1>Suppliers</h1><span class="small muted">${count(suppliers.length, 'supplier')}</span></div>${body}`;
     } catch (err) {
@@ -865,8 +869,8 @@
             <label class="field"><span>Phone</span><input type="tel" name="phone" value="${esc(shop.phone || '')}"></label>
             <div class="row"><button class="btn btn-primary btn-small" type="submit">Save shop details</button><p id="shop-msg" class="msg small" role="status"></p></div></form>`)}
           ${panel('set-apps', 'Two addresses', `<p class="small"><strong>www.rangoli-boutique.com/master</strong> is Master: this page on a laptop, the tiles on a phone. Both ask for the owner password.</p>
-            <p class="small"><strong>www.rangoli-boutique.com/team</strong> is Stock in and Sale, for everyone in the shop. It never shows Master.</p>
-            <div class="row"><a class="btn btn-small" href="/team">Open Stock in and Sale</a>
+            <p class="small"><strong>www.rangoli-boutique.com/team</strong> is Purchase and Sale, for everyone in the shop. It never shows Master.</p>
+            <div class="row"><a class="btn btn-small" href="/team">Open Purchase and Sale</a>
               <form method="post" action="/team/logout"><button class="btn btn-small btn-quiet" type="submit">Sign out of this laptop</button></form></div>`)}
         </div>`;
     } catch (err) {

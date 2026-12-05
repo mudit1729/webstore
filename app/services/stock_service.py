@@ -31,6 +31,8 @@ from app.models.stock import (
     StockMove,
     Supplier,
     SupplierBill,
+    SupplierReturn,
+    SupplierReturnItem,
 )
 from app.models.variant import VariantOption
 from app.services.labels import format_inr
@@ -280,7 +282,7 @@ def piece_dict(piece: Piece) -> dict:
 
 
 def supplier_names(limit: int = 30) -> list[str]:
-    """Supplier names for the Stock in picker, latest bill first. A bill saved
+    """Supplier names for the Purchase picker, latest bill first. A bill saved
     here counts, and so does a supplier's last bill from the purchase sheet
     (Supplier.last_bill_date). Suppliers with neither come last, A-Z."""
     suppliers = Supplier.query.all()
@@ -661,20 +663,38 @@ def _sold_note(piece: Piece) -> str:
     return f"{piece.code} was already sold on {when}" + (f" (bill {sale.bill_no})" if sale else "") + "."
 
 
-def next_bill_no(day: date) -> str:
-    prefix = f"{BILL_PREFIX}/{financial_year(day)}/"
+def next_number(column, prefix: str, lock_key: int) -> str:
+    """The next number after prefix ("RB/26-27/" → "RB/26-27/0042") in a
+    column of numbers like that: sale bills, returns to suppliers."""
     if db.session.get_bind().dialect.name == "postgresql":
-        # One sale at a time takes a number; the next waits until this one is
-        # saved. The lock is let go when the sale's transaction ends.
-        db.session.execute(db.text("SELECT pg_advisory_xact_lock(:key)"), {"key": BILL_NO_LOCK})
+        # One sale (or return) at a time takes a number; the next waits until
+        # this one is saved. The lock is let go when its transaction ends.
+        db.session.execute(db.text("SELECT pg_advisory_xact_lock(:key)"), {"key": lock_key})
     last = (
-        db.session.query(Sale.bill_no)
-        .filter(Sale.bill_no.like(prefix + "%"))
-        .order_by(func.length(Sale.bill_no).desc(), Sale.bill_no.desc())
+        db.session.query(column)
+        .filter(column.like(prefix + "%"))
+        .order_by(func.length(column).desc(), column.desc())
         .first()
     )
     number = int(last[0].rsplit("/", 1)[1]) + 1 if last else 1
     return f"{prefix}{number:04d}"
+
+
+def next_bill_no(day: date) -> str:
+    return next_number(Sale.bill_no, f"{BILL_PREFIX}/{financial_year(day)}/", BILL_NO_LOCK)
+
+
+def _returned_note(piece: Piece) -> str:
+    """Why a piece that went back to its supplier can't be sold or moved."""
+    row = (
+        db.session.query(SupplierReturn.return_no, SupplierReturn.returned_at)
+        .join(SupplierReturnItem, SupplierReturnItem.return_id == SupplierReturn.id)
+        .filter(SupplierReturnItem.piece_id == piece.id, SupplierReturn.cancelled_at.is_(None))
+        .order_by(SupplierReturn.id.desc())
+        .first()
+    )
+    when = f" on {ist_day(row[1]).strftime('%-d %b')} (return {row[0]})" if row else ""
+    return f"{piece.code} went back to the supplier{when}."
 
 
 def _codes(values) -> list[str]:
@@ -694,6 +714,8 @@ def _sellable(pieces: dict[str, Piece | None], codes, problems: list[str]) -> li
             problems.append(f"{code} is not in the stock list.")
         elif piece.status == "SOLD":
             problems.append(_sold_note(piece))
+        elif piece.status == "RETURNED":
+            problems.append(_returned_note(piece))
         else:
             chosen.append(piece)
     return chosen
@@ -912,6 +934,9 @@ def _apply_move(op: dict, ref: str, at: datetime) -> dict:
         if piece.status == "SOLD":
             problems.append(_sold_note(piece))
             continue
+        if piece.status == "RETURNED":
+            problems.append(_returned_note(piece))
+            continue
         if piece.location_id == target.id and piece.status == "IN_STOCK":
             continue
         source = db.session.get(StockLocation, piece.location_id) if piece.location_id else None
@@ -961,6 +986,9 @@ def _apply_count(op: dict, ref: str, at: datetime) -> dict:
             continue
         if piece.status == "SOLD":
             problems.append(_sold_note(piece) + " It was found on the rack: check the bill.")
+            continue
+        if piece.status == "RETURNED":
+            problems.append(_returned_note(piece) + " It was found on the rack: check the return.")
             continue
         if piece.location_id != location.id or piece.status != "IN_STOCK":
             _move(piece, location.id, "FOUND" if piece.status == "MISSING" else "COUNTED", ref, at)
@@ -1303,11 +1331,11 @@ def mark_tags_printed(pieces, at: datetime) -> int:
 
 
 # ── home screen ────────────────────────────────────────────────────────
-WORKER_ATTENTION = {"tags", "photo"}  # Stock in jobs; the rest is for Master
+WORKER_ATTENTION = {"tags", "photo"}  # Purchase jobs; the rest is for Master
 
 
 def home_stats(owner: bool = True) -> dict:
-    """Today's figures. Workers (owner=False) get sales and their Stock in
+    """Today's figures. Workers (owner=False) get sales and their Purchase
     jobs; cost, margin and the stock checks are only for the owner."""
     now = utcnow()
     today = now.astimezone(IST).date()
@@ -1364,7 +1392,7 @@ def home_stats(owner: bool = True) -> dict:
         attention.append({
             "kind": "tags",
             "title": f"{untagged} piece{'s' if untagged != 1 else ''} without a printed tag",
-            "detail": "Print them in Stock in.",
+            "detail": "Print them in Purchase.",
         })
     no_photo = (
         Product.query.filter(Product.status == "DRAFT", Product.pieces.any(Piece.status == "IN_STOCK"))

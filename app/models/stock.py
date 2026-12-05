@@ -36,7 +36,7 @@ class Supplier(db.Model):
     name = db.Column(db.String(120), nullable=False, unique=True)
     gstin = db.Column(db.String(20), nullable=False, default="")
     # Newest bill from before the app, taken from the shop's purchase sheet.
-    # Orders the Stock in picker until bills saved in the app take over.
+    # Orders the Purchase picker until bills saved in the app take over.
     last_bill_date = db.Column(db.Date, nullable=True)
     created_at = db.Column(db.DateTime(timezone=True), default=_now)
 
@@ -151,7 +151,8 @@ class Piece(db.Model):
     cost_paise = db.Column(db.Integer, nullable=False, default=0)  # each, before GST
     cost_gst_rate = db.Column(db.Integer, nullable=False, default=0)  # GST % on the supplier bill
     price_paise = db.Column(db.Integer, nullable=False)  # selling price with GST
-    status = db.Column(db.String(12), nullable=False, default="IN_STOCK", index=True)  # IN_STOCK, SOLD, MISSING
+    # IN_STOCK, SOLD, MISSING, RETURNED (gone back to the supplier, on a SupplierReturn)
+    status = db.Column(db.String(12), nullable=False, default="IN_STOCK", index=True)
     location_id = db.Column(db.Integer, db.ForeignKey("stock_locations.id"), nullable=True, index=True)
     sale_id = db.Column(db.Integer, db.ForeignKey("stock_sales.id"), nullable=True)
     received_at = db.Column(db.DateTime(timezone=True), default=_now)
@@ -164,7 +165,51 @@ class Piece(db.Model):
     location = db.relationship("StockLocation")
     bill = db.relationship("SupplierBill")
 
-    STATUSES = {"IN_STOCK", "SOLD", "MISSING"}
+    STATUSES = {"IN_STOCK", "SOLD", "MISSING", "RETURNED"}
+
+
+class SupplierReturn(db.Model):
+    """Goods sent back to a supplier: pieces off the stock list, from one
+    supplier, numbered like the shop's bills (RT/26-27/0001). Undone on the
+    day it was made, it keeps its number, is marked cancelled and counts
+    nowhere: its pieces went back into stock."""
+
+    __tablename__ = "supplier_returns"
+
+    id = db.Column(db.Integer, primary_key=True)
+    return_no = db.Column(db.String(30), nullable=False, unique=True)
+    client_ref = db.Column(db.String(40), nullable=False, unique=True)
+    supplier_id = db.Column(db.Integer, db.ForeignKey("suppliers.id"), nullable=False, index=True)
+    returned_at = db.Column(db.DateTime(timezone=True), nullable=False, default=_now, index=True)
+    note = db.Column(db.String(200), nullable=False, default="", server_default="")
+    total_cost_paise = db.Column(db.Integer, nullable=False, default=0)  # before GST
+    cancelled_at = db.Column(db.DateTime(timezone=True), nullable=True)
+    created_at = db.Column(db.DateTime(timezone=True), default=_now)
+
+    supplier = db.relationship("Supplier")
+    items = db.relationship(
+        "SupplierReturnItem", backref="supplier_return", lazy="select", cascade="all, delete-orphan",
+        order_by="SupplierReturnItem.id",
+    )
+
+
+class SupplierReturnItem(db.Model):
+    __tablename__ = "supplier_return_items"
+
+    id = db.Column(db.Integer, primary_key=True)
+    return_id = db.Column(
+        db.Integer, db.ForeignKey("supplier_returns.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # Empty only on an undone return whose piece was removed afterwards; the
+    # line keeps its code, name, size and cost.
+    piece_id = db.Column(db.Integer, db.ForeignKey("stock_pieces.id"), nullable=True, index=True)
+    code = db.Column(db.String(20), nullable=False)
+    description = db.Column(db.String(255), nullable=False, default="")
+    size = db.Column(db.String(20), nullable=False, default="")
+    cost_paise = db.Column(db.Integer, nullable=False, default=0)  # each, before GST, copied for reports
+    cost_gst_rate = db.Column(db.Integer, nullable=False, default=0)  # GST % on the supplier bill
+
+    piece = db.relationship("Piece")
 
 
 class StockMove(db.Model):
@@ -180,7 +225,12 @@ class StockMove(db.Model):
     client_ref = db.Column(db.String(40), nullable=True, index=True)
     at = db.Column(db.DateTime(timezone=True), nullable=False, default=_now)
 
-    REASONS = {"RECEIVED", "MOVED", "EXHIBITION_OUT", "EXHIBITION_IN", "SOLD", "RETURNED", "COUNTED", "MISSING", "FOUND"}
+    # RETURNED: a customer brought the piece back on an exchange.
+    # TO_SUPPLIER: the piece went back to its supplier (a SupplierReturn).
+    REASONS = {
+        "RECEIVED", "MOVED", "EXHIBITION_OUT", "EXHIBITION_IN", "SOLD", "RETURNED", "COUNTED", "MISSING", "FOUND",
+        "TO_SUPPLIER",
+    }
 
 
 class StockCount(db.Model):
