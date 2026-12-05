@@ -222,6 +222,7 @@
   class ApiError extends Error {
     constructor(message, status) { super(message); this.status = status; }
   }
+  const TOO_BIG = 'That photo is too big to send. Take a new photo with the camera.';
 
   async function api(path, { method = 'GET', json, form, background } = {}) {
     const headers = { 'X-Stock-App': '1' };
@@ -236,20 +237,48 @@
       setOnline(false);
       throw new ApiError('No connection right now.', 0);
     }
-    setOnline(true);
     let data = {};
     try { data = await res.json(); } catch (e) { /* not JSON */ }
-    if (res.status === 401) {
+    return answer(res.status, data);
+  }
+
+  // Like api(), for a photo going up: XMLHttpRequest, because fetch() can't
+  // say how much of an upload has gone. onSent gets 0 to 1 as it goes.
+  function upload(path, form, onSent) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', path);
+      xhr.setRequestHeader('X-Stock-App', '1');
+      xhr.timeout = 180e3; // a bill can take close to two minutes when the first reader gives up
+      xhr.upload.onprogress = (e) => { if (e.lengthComputable && e.total) onSent(Math.min(1, e.loaded / e.total)); };
+      xhr.upload.onload = () => onSent(1);
+      xhr.onload = () => {
+        let data = {};
+        try { data = JSON.parse(xhr.responseText); } catch (e) { /* not JSON */ }
+        try { resolve(answer(xhr.status, data)); } catch (err) { reject(err); }
+      };
+      xhr.onerror = () => { setOnline(false); reject(new ApiError('No connection right now.', 0)); };
+      xhr.ontimeout = () => reject(new ApiError('No answer from the server. Try again.', 0));
+      xhr.send(form);
+    });
+  }
+
+  // What api() and upload() do with the server's answer.
+  function answer(status, data) {
+    setOnline(true);
+    if (!data || typeof data !== 'object') data = {};
+    if (status === 401) {
       location.href = '/team/login?next=' + BASE;
       throw new ApiError('Signed out', 401);
     }
-    if (res.status === 403 && data.error === 'owner_locked') {
+    if (status === 403 && data.error === 'owner_locked') {
       const was = S.owner && S.owner.unlocked;
       setOwner(data.owner || null);
       if (was && viewOf(route()) === 'master') render();
       throw new ApiError('Master is locked. Unlock it again.', 403);
     }
-    if (!res.ok) throw new ApiError(data.error || `Something went wrong (${res.status}).`, res.status);
+    if (status === 413) throw new ApiError(data.error || TOO_BIG, 413); // only a photo is ever that big
+    if (status < 200 || status > 299) throw new ApiError(data.error || `Something went wrong (${status}).`, status);
     return data;
   }
 
@@ -584,14 +613,7 @@
   // ── Stock in: step 1, the bill photo ────────────────────────────────────
   const SCREENS = {};
 
-  SCREENS.record = () => {
-    if (S.ui.reading) {
-      return `<section class="screen">${switcher('record')}${topBar('Stock in', { sub: 'Step 1 of 3 · Reading the bill' })}${steps(1)}
-        <div class="card stack"><h2 class="mid">Reading the bill…</h2>
-        <p class="muted">This takes about ten seconds. Keep the app open.</p><div class="progress busy"><span></span></div></div></section>`;
-    }
-    return S.bill ? recordLines() : recordStart();
-  };
+  SCREENS.record = () => (S.ui.read ? readingScreen() : S.bill ? recordLines() : recordStart());
 
   function recordStart() {
     const att = (S.home && S.home.attention) || [];
@@ -607,6 +629,7 @@
       ${topBar('Stock in', { sub: 'Step 1 of 3 · Photo of the bill' })}
       ${steps(1)}
       ${notesFor('record')}
+      ${S.ui.readError ? alertBox('bad', 'The bill was not read', S.ui.readError, '<button class="remove" data-act="dropReadError" aria-label="Dismiss">×</button>') : ''}
       <section class="card stack hero-card">
         <span class="hero-icon">${ICON.doc}</span>
         <h2 class="mid">New stock from a supplier bill</h2>
@@ -623,30 +646,126 @@
     </section>`;
   }
 
+  // ── Stock in: reading the bill, with its progress ─────────────────────
+  // S.ui.read while a bill photo is on its way: { step, sent, began, bar }.
+  // The steps: photo (made smaller on the phone), send (going up; sent is 0
+  // to 1), read (the server reads it, often tens of seconds), done. A redraw
+  // (a sync, say) draws it again from here; a timer moves it on every second.
+  const READ_STEPS = { photo: 'Getting the photo ready…', send: 'Sending the photo…', read: 'Reading the bill…', done: 'Bill read' };
+  let readTimer = null;
+
+  // How long a bill takes on this phone, from choosing the photo to the
+  // answer, going by the last few: the middle one, and the range without
+  // the odd quick or slow one.
+  function readUsual() {
+    const kept = store.get('readTimes', []);
+    const times = (Array.isArray(kept) ? kept : []).filter((n) => n > 0).sort((a, b) => a - b);
+    if (times.length < 3) return { mid: 30, lo: 20, hi: 40 };
+    const middle = times.length >= 5 ? times.slice(1, -1) : times;
+    const lo = Math.max(5, Math.floor(middle[0] / 5) * 5);
+    const hi = Math.max(lo + 10, Math.ceil(middle[middle.length - 1] / 5) * 5);
+    return { mid: Math.max(5, times[Math.floor(times.length / 2)]), lo, hi };
+  }
+
+  function rememberReadTime(seconds) {
+    const kept = store.get('readTimes', []);
+    store.set('readTimes', (Array.isArray(kept) ? kept : []).concat(Math.round(seconds)).slice(-6));
+  }
+
+  function readProgress(read) {
+    const secs = Math.max(0, (Date.now() - read.began) / 1000);
+    const usual = readUsual();
+    // The bar fills towards 90% over the usual time (about 80% at it) and
+    // never passes 90% before the answer comes. Getting the photo ready and
+    // sending it hold it back to the first fifth.
+    let pct = 100;
+    if (read.step !== 'done') {
+      const eased = 90 * (1 - Math.exp(-2.3 * secs / usual.mid));
+      const cap = read.step === 'photo' ? 5 : read.step === 'send' ? 5 + 15 * read.sent : 90;
+      pct = Math.max(read.bar || 0, Math.min(eased, cap));
+    }
+    read.bar = pct;
+    // The server gives its first reader 45 s, then tries a quicker one: a
+    // guess from the clock only, so the words say "may".
+    let note = read.step === 'done' ? '' : 'Keep the app open.';
+    if (read.step === 'read' && secs >= 45) note = 'Taking longer than usual. It may be trying a quicker reader. Keep the app open.';
+    else if (read.step === 'read' && secs > Math.max(usual.hi + 10, usual.hi * 1.5)) note = 'Taking longer than usual. Keep the app open.';
+    return {
+      step: READ_STEPS[read.step],
+      time: `${Math.floor(secs)} s`,
+      pct: Math.round(pct),
+      detail: read.step === 'send' ? `${Math.round(read.sent * 100)}% sent` : `Usually ${usual.lo}–${usual.hi} s`,
+      note,
+    };
+  }
+
+  function readingScreen() {
+    const p = readProgress(S.ui.read);
+    return `<section class="screen">${switcher('record')}${topBar('Stock in', { sub: 'Step 1 of 3 · Reading the bill' })}${steps(1)}
+      <div class="card stack reading">
+        <div class="reading-head"><div role="status" aria-live="polite"><h2 class="mid" id="read-step">${p.step}</h2></div>
+          <span class="reading-time num muted" id="read-time">${p.time}</span></div>
+        <div class="progress" id="read-bar" role="progressbar" aria-label="Progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${p.pct}"><span style="width:${p.pct}%"></span></div>
+        <p class="small muted" id="read-detail">${p.detail}</p>
+        <p class="small" id="read-note" role="status" aria-live="polite">${p.note}</p>
+      </div></section>`;
+  }
+
+  // Moves the reading screen on without a full redraw.
+  function paintRead() {
+    const bar = document.getElementById('read-bar');
+    if (!S.ui.read || !bar) return;
+    const p = readProgress(S.ui.read);
+    [['read-step', p.step], ['read-time', p.time], ['read-detail', p.detail], ['read-note', p.note]].forEach(([id, text]) => {
+      const el = document.getElementById(id);
+      if (el && el.textContent !== text) el.textContent = text; // the same words again aren't read out again
+    });
+    bar.setAttribute('aria-valuenow', p.pct);
+    bar.firstElementChild.style.width = p.pct + '%';
+  }
+
   async function readBillPhoto(file) {
-    if (!S.online) { toast('Reading a bill needs a connection.', true); return; }
-    S.ui.reading = true;
+    if (S.ui.read) return; // one bill at a time
+    // Not S.online: that is false after any failed sync, say one while the
+    // photo picker was open. Try, and say so if it fails.
+    if (navigator.onLine === false) { S.ui.readError = 'Reading a bill needs a connection.'; render(); return; }
+    const read = { step: 'photo', sent: 0, began: Date.now(), bar: 0 };
+    S.ui.read = read;
+    S.ui.readError = '';
     render();
+    clearInterval(readTimer);
+    readTimer = setInterval(paintRead, 1000);
     try {
       const photo = await shrinkPhoto(file, 2200, 0.88);
+      read.step = 'send';
+      paintRead();
       const form = new FormData();
       form.append('photo', photo, 'bill.jpg');
-      const read = await api('/team/api/bills/read', { method: 'POST', form });
+      const got = await upload('/team/api/bills/read', form, (sent) => {
+        read.sent = sent;
+        if (sent >= 1) read.step = 'read';
+        paintRead();
+      });
+      read.step = 'done';
+      paintRead();
+      if (!got.error) rememberReadTime((Date.now() - read.began) / 1000);
       const place = shelfPlaces()[0];
       S.bill = {
-        bill_id: read.bill_id, error: read.error, supplier: read.supplier, read_supplier: read.supplier || '', supplier_gstin: read.supplier_gstin,
-        bill_no: read.bill_no, bill_date: read.bill_date, total_inr: read.total_inr || '',
+        bill_id: got.bill_id, error: got.error, supplier: got.supplier, read_supplier: got.supplier || '', supplier_gstin: got.supplier_gstin,
+        bill_no: got.bill_no, bill_date: got.bill_date, total_inr: got.total_inr || '',
         location_id: place ? place.id : null,
-        lines: (read.lines || []).map((l) => ({ ...l, sizes: defaultSizes(l.quantity) })),
+        lines: (got.lines || []).map((l) => ({ ...l, sizes: defaultSizes(l.quantity) })),
       };
       if (!S.bill.lines.length) S.bill.lines.push(blankLine());
-      S.ui.editBill = !!read.error;
-      if (read.error) toast(read.error, true);
-    } catch (e) {
-      toast(e.message, true);
-    } finally {
-      S.ui.reading = false;
+      S.ui.editBill = !!got.error;
       save('bill');
+      if (got.error) toast(got.error, true);
+      await new Promise((resolve) => setTimeout(resolve, 400)); // the full bar, for a moment
+    } catch (e) {
+      S.ui.readError = e.message;
+    } finally {
+      clearInterval(readTimer);
+      S.ui.read = null;
       render();
     }
   }
@@ -786,24 +905,34 @@
   function printerCard() {
     if (!RP.supported) {
       return `<section class="card printer-card"><div class="row nowrap"><span class="p-icon">${ICON.printer}</span>
-        <span class="what"><strong>No Bluetooth in this browser</strong>
-        <span class="small muted">To print from this phone, use Chrome on an Android phone. On an iPhone, open www.rangoli-boutique.com/team in the Bluefy browser.</span></span></div></section>`;
+        <span class="what"><strong>No printer in this browser</strong>
+        <span class="small muted">No iPhone browser lets a website use a printer on a cable. On an iPhone, open www.rangoli-boutique.com/team in the Bluefy browser and print by Bluetooth. Chrome on an Android phone can do both.</span></span></div></section>`;
     }
     const st = RP.state;
+    const cable = st.via === 'usb';
+    const plug = svg('<path d="M9 3v4M15 3v4M6 7h12v4a6 6 0 0 1-12 0zM12 17v4"/>');
+    const both = RP.bluetooth && RP.usb;
     const line = {
       idle: st.name ? `${esc(st.name)} · not connected` : 'Not connected yet',
       connecting: 'Connecting…',
-      connected: `${esc(st.name)} · connected`,
+      connected: `${esc(st.name)} · connected by ${cable ? 'cable' : 'Bluetooth'}`,
       printing: `Printing ${Math.min(st.done + 1, st.total)} of ${st.total}…`,
       error: esc(st.error || 'Not connected'),
     }[st.status] || '';
     const dot = { connected: 'ok', printing: 'ok', connecting: 'warn', error: 'bad' }[st.status] || 'off';
     const busy = st.status === 'printing' || st.status === 'connecting';
     const s = RP.settings;
+    // With both ways open, one button each; otherwise one Connect button.
+    const pick = busy ? '' : both
+      ? `<div class="grid-2 btns"><button class="btn btn-quiet btn-small" data-act="choosePrinter" data-via="bluetooth">${ICON.bluetooth}Bluetooth</button>
+          <button class="btn btn-quiet btn-small" data-act="choosePrinter" data-via="usb">${plug}Cable</button></div>`
+      : '';
+    const one = busy || both ? '' : `<button class="btn btn-quiet btn-small" data-act="choosePrinter" data-via="${RP.usb ? 'usb' : 'bluetooth'}">${st.status === 'connected' ? 'Change' : 'Connect'}</button>`;
     return `<section class="card printer-card stack tight" aria-label="Printer">
-      <div class="row nowrap"><span class="p-icon">${ICON.bluetooth}</span>
-        <span class="what"><strong>Bluetooth label printer</strong><span class="small muted status-line"><span class="dot dot-${dot}"></span>${line}</span></span>
-        ${busy ? '' : `<button class="btn btn-quiet btn-small" data-act="choosePrinter">${st.status === 'connected' ? 'Change' : 'Connect'}</button>`}</div>
+      <div class="row nowrap"><span class="p-icon">${cable ? plug : st.via === 'bluetooth' || !RP.usb ? ICON.bluetooth : ICON.printer}</span>
+        <span class="what"><strong>Label printer</strong><span class="small muted status-line"><span class="dot dot-${dot}"></span>${line}</span></span>
+        ${one}</div>
+      ${pick}
       ${st.status === 'printing' ? `<div class="progress"><span style="width:${Math.round((st.done / Math.max(1, st.total)) * 100)}%"></span></div>` : ''}
       <details data-keep="printerSettings"${S.ui.printerSettings ? ' open' : ''}><summary class="small muted">Printer settings</summary>
         <div class="stack tight" style="margin-top:10px">
@@ -822,7 +951,8 @@
           <label class="field"><span>Darkness, 1 to 15</span><input type="number" inputmode="numeric" min="1" max="15" value="${esc(s.darkness)}" data-printer="darkness"></label>
           <div class="row"><button class="btn btn-small" data-act="testPrint"${busy ? ' disabled' : ''}>Print a test tag</button>
             ${st.name ? '<button class="btn btn-quiet btn-small" data-act="forgetPrinter">Forget this printer</button>' : ''}</div>
-          <p class="small muted">Works with Phomemo label printers and with Bluetooth Low Energy label printers that understand TSPL.</p>
+          <p class="small muted">Works with Phomemo label printers and with label printers that understand TSPL, by Bluetooth Low Energy${RP.usb ? ' or by a cable plugged into the phone' : ''}.</p>
+          ${RP.usb ? '' : '<p class="small muted">A printer on a cable can\'t be used from an iPhone. Use Bluetooth.</p>'}
         </div></details>
     </section>`;
   }
@@ -928,7 +1058,7 @@
   }
 
   async function uploadProductPhoto(dressId, file) {
-    if (!S.online) { toast('Adding a photo needs a connection.', true); return; }
+    if (navigator.onLine === false) { toast('Adding a photo needs a connection.', true); return; }
     toast('Saving the photo…');
     try {
       const photo = await shrinkPhoto(file, 1600, 0.86);
@@ -1710,7 +1840,7 @@
   }
 
   async function webPhoto(dressId, code, file) {
-    if (!S.online) { toast('Adding a photo needs a connection.', true); return; }
+    if (navigator.onLine === false) { toast('Adding a photo needs a connection.', true); return; }
     S.ui.webBusy = true; render();
     toast('Saving the photo…');
     try {
@@ -2424,7 +2554,7 @@
     if (screen === 'scan' && S.scan) return scanForShow(code);
     if (screen === 'tags') return addTag(code);
     if (screen === 'stats') { S.stats.q = code; loadBills(); render(); return code; }
-    if (screen === 'record' && !S.bill && !S.ui.reading) { const r = addTag(code); go('tags'); return r; }
+    if (screen === 'record' && !S.bill && !S.ui.read) { const r = addTag(code); go('tags'); return r; }
     const p = S.pieces[code];
     if (!p) return fail(`${code} is not in the stock list.`);
     toast(`${code} · ${pieceLine(p)} · ${inr(p.p)} · ${p.st === 'SOLD' ? 'sold' : locName(p.l)}`);
@@ -2564,18 +2694,50 @@
     tick();
   }
 
+  // A phone photo made small enough to send quickly: a JPEG at most maxSide
+  // pixels on its longer side, turned upright. If this phone can't, the photo
+  // goes as it is (the server makes it smaller too), unless it is too big to
+  // send. Never waits more than 20 s.
+  const MAX_SEND = 11.5 * 1024 * 1024; // the server takes 12 MB at most
   async function shrinkPhoto(file, maxSide, quality) {
+    const small = await Promise.race([
+      drawSmaller(file, maxSide, quality).catch(() => null),
+      new Promise((resolve) => setTimeout(() => resolve(null), 20e3)),
+    ]);
+    if (small) return small;
+    if (file.size > MAX_SEND) throw new Error(TOO_BIG);
+    return file;
+  }
+
+  async function drawSmaller(file, maxSide, quality) {
+    let picture = null;
+    let url = null;
     try {
-      const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
-      const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.round(bitmap.width * scale);
-      canvas.height = Math.round(bitmap.height * scale);
-      canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
-      return blob || file;
+      // Safari before 16 refuses imageOrientation 'from-image'; an <img>
+      // also turns the photo upright from its EXIF.
+      picture = await createImageBitmap(file, { imageOrientation: 'from-image' });
     } catch (e) {
-      return file; // the server resizes too
+      url = URL.createObjectURL(file);
+      picture = new Image();
+      await new Promise((resolve, reject) => { picture.onload = resolve; picture.onerror = reject; picture.src = url; });
+    }
+    const canvas = document.createElement('canvas');
+    try {
+      const w = picture.naturalWidth || picture.width;
+      const h = picture.naturalHeight || picture.height;
+      if (!w || !h) return null;
+      const scale = Math.min(1, maxSide / Math.max(w, h));
+      canvas.width = Math.round(w * scale);
+      canvas.height = Math.round(h * scale);
+      const g = canvas.getContext('2d');
+      if (!g) return null; // out of canvas memory
+      g.drawImage(picture, 0, 0, canvas.width, canvas.height);
+      return await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
+    } finally {
+      if (picture && picture.close) picture.close();
+      if (url) URL.revokeObjectURL(url);
+      canvas.width = 0; // iPhones run out of canvas memory if canvases linger
+      canvas.height = 0;
     }
   }
 
@@ -2677,7 +2839,9 @@
       go('tags');
     },
 
+    dropReadError: () => { S.ui.readError = ''; render(); },
     manualBill: () => {
+      S.ui.readError = '';
       const place = shelfPlaces()[0];
       S.bill = { bill_id: null, supplier: '', bill_no: '', bill_date: todayIST(), total_inr: '', location_id: place ? place.id : null, lines: [blankLine()] };
       S.ui.editBill = true;
@@ -2782,8 +2946,10 @@
     },
     tagsDone: () => { S.tags = null; save('tags'); go('record'); },
     tagsToPhotos: () => { S.tags = null; save('tags'); go('photos'); },
-    choosePrinter: () => {
-      RP.choose().then((ok) => { if (ok) toast(`Connected to ${RP.state.name}.`); }).catch((e) => toast(e.message, true));
+    choosePrinter: (d) => {
+      RP.choose(d && d.via === 'usb' ? 'usb' : 'bluetooth')
+        .then((ok) => { if (ok) toast(`Connected to ${RP.state.name}${RP.state.via === 'usb' ? ' by cable' : ''}.`); })
+        .catch((e) => toast(e.message, true));
     },
     forgetPrinter: () => { RP.forget(); toast('Printer forgotten.'); },
     testPrint: () => {
@@ -3045,14 +3211,51 @@
     }
     // A changed price can flip who pays on an exchange: redraw the choices then.
     if (el.dataset && el.dataset.bind && el.dataset.bind.startsWith('exch.items.') && exchSign(exchTotals()) !== S.ui.exchSign) render();
-    if (el.dataset && el.dataset.file && el.files && el.files[0]) {
-      const file = el.files[0];
-      el.value = '';
-      if (el.dataset.file === 'bill') readBillPhoto(file);
-      if (el.dataset.file === 'product') uploadProductPhoto(el.dataset.dress, file);
-      if (el.dataset.file === 'web') webPhoto(el.dataset.dress, el.dataset.code, file);
-    }
+    // Photos (data-file inputs) have their own listener: see photoChosen.
   });
+
+  // ── photo pickers ─────────────────────────────────────────────────────
+  // On an iPhone the photo picker stays open while someone scrolls through
+  // their photos. A redraw meanwhile (the sync every 30 s, or the one after
+  // the app opens) used to replace the <input type=file>, so the photo then
+  // chosen arrived on an input no longer on the page, out of reach of the
+  // listener on document: nothing happened. Now the input whose picker is
+  // open is kept (picking), render() puts it back in place of its new copy,
+  // and every photo input carries its own listener, so a photo still arrives
+  // if the screen changed meanwhile.
+  let picking = null;
+
+  function photoChosen(e) {
+    const el = e.currentTarget;
+    if (picking === el) picking = null;
+    const file = el.files && el.files[0];
+    el.value = ''; // so the same photo again still counts
+    if (!file) return;
+    if (el.dataset.file === 'bill') readBillPhoto(file);
+    if (el.dataset.file === 'product') uploadProductPhoto(el.dataset.dress, file);
+    if (el.dataset.file === 'web') webPhoto(el.dataset.dress, el.dataset.code, file);
+  }
+
+  function photoCancelled(e) {
+    if (picking === e.currentTarget) picking = null;
+  }
+
+  // Tapping the button (a <label>) clicks its hidden input, which opens the picker.
+  document.addEventListener('click', (e) => {
+    const el = e.target;
+    if (el instanceof HTMLInputElement && el.type === 'file' && el.dataset.file) picking = el;
+  }, true);
+
+  function photoInputs() {
+    $app.querySelectorAll('input[type="file"][data-file]').forEach((el) => {
+      el.addEventListener('change', photoChosen); // the same function twice is one listener
+      el.addEventListener('cancel', photoCancelled);
+    });
+    if (!picking) return;
+    const twin = Array.from($app.querySelectorAll('input[type="file"]')).find((el) => el !== picking && el.outerHTML === picking.outerHTML);
+    if (twin) twin.replaceWith(picking);
+  }
+
   // Keep a <details> open across redraws.
   document.addEventListener('toggle', (e) => {
     const el = e.target;
@@ -3089,6 +3292,7 @@
     const typed = !changed && focused === 'scan-input'
       ? { value: document.activeElement.value, start: document.activeElement.selectionStart, end: document.activeElement.selectionEnd } : null;
     $app.innerHTML = html;
+    photoInputs();
     if (changed) { window.scrollTo(0, 0); lastRoute = name; }
     if (S.ui.toBills && name === 'stats') {
       const bills = document.getElementById('st-bills');
@@ -3099,7 +3303,7 @@
       try { RP.draw(labelFor(S.pieces[tag.dataset.code]), tag); } catch (e) { /* preview only */ }
     }
     const scan = document.getElementById('scan-input');
-    if (scan && (changed || focused === 'scan-input') && !S.ui.reading) {
+    if (scan && (changed || focused === 'scan-input') && !S.ui.read) {
       // Keep the box ready for the Bluetooth scanner without popping the
       // keyboard up on every screen change.
       if (focused === 'scan-input' || window.matchMedia('(pointer: fine)').matches) scan.focus();

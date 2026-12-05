@@ -56,7 +56,7 @@ def get_published_products(
     sort="newest", page=1, per_page=24,
 ):
     """Fetch published products with filters for catalog."""
-    query = Product.query.filter_by(status="PUBLISHED")
+    query = Product.query.filter_by(status="PUBLISHED").options(db.selectinload(Product.variants))
 
     if category:
         query = query.filter(Product.categories.contains([category]))

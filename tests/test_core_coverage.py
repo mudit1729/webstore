@@ -162,7 +162,7 @@ def test_model_reprs_and_product_properties(ctx):
 @pytest.fixture
 def gemini(monkeypatch):
     """Fake google.generativeai; `script` maps model name -> text or exception."""
-    state = types.SimpleNamespace(script={}, used=[], key=None)
+    state = types.SimpleNamespace(script={}, used=[], timeouts=[], key=None)
 
     class FakeModel:
         def __init__(self, name):
@@ -170,6 +170,7 @@ def gemini(monkeypatch):
 
         def generate_content(self, *a, **k):
             state.used.append(self.name)
+            state.timeouts.append(k["request_options"]["timeout"])
             out = state.script[self.name]
             if isinstance(out, Exception):
                 raise out
@@ -218,9 +219,19 @@ def test_read_bill_falls_back_when_model_refused(ctx, gemini):
     assert gemini.used == [bill_reader.DEFAULT_MODEL, bill_reader.FALLBACK_MODEL]
 
 
-def test_read_bill_non_refusal_error_does_not_fall_back(ctx, gemini):
+@pytest.mark.parametrize("code", [429, 500, 503, 504])  # 504: hydrogen's timeouts on 4 Dec 2026
+def test_read_bill_falls_back_when_the_model_is_slow_or_busy(ctx, gemini, code):
     ctx.config["GEMINI_API_KEY"] = "k"
-    gemini.script[bill_reader.DEFAULT_MODEL] = _CodeError(429)
+    gemini.script[bill_reader.DEFAULT_MODEL] = _CodeError(code)
+    gemini.script[bill_reader.FALLBACK_MODEL] = GOOD
+    assert bill_reader.read_bill(b"x")["supplier"] == "ABC"
+    assert gemini.used == [bill_reader.DEFAULT_MODEL, bill_reader.FALLBACK_MODEL]
+    assert gemini.timeouts == [bill_reader.FIRST_TIMEOUT, bill_reader.LAST_TIMEOUT]
+
+
+def test_read_bill_other_errors_do_not_fall_back(ctx, gemini):
+    ctx.config["GEMINI_API_KEY"] = "k"
+    gemini.script[bill_reader.DEFAULT_MODEL] = _CodeError(401)  # a bad key is bad for every model
     with pytest.raises(bill_reader.BillReadError):
         bill_reader.read_bill(b"x")
     assert gemini.used == [bill_reader.DEFAULT_MODEL]

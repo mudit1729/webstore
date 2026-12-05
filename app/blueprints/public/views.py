@@ -5,6 +5,8 @@ from functools import lru_cache
 from urllib.parse import quote
 
 from flask import render_template, request, abort, make_response, current_app, url_for
+from sqlalchemy.orm import undefer
+
 from app.blueprints.public import public_bp
 from app.services.product_service import (
     KINDS, OTHER_KIND, get_published_products, get_product_by_dress_id, product_kind,
@@ -13,6 +15,7 @@ from app.models.settings import Settings
 from app.services import site_stats
 from app.extensions import db
 from app.models.image import Image
+from app.models.product import Product
 
 INSTAGRAM_URL = "https://www.instagram.com/rang_b2009/"
 PHONE_LIMIT = 300  # designs the phone viewer loads at once
@@ -44,7 +47,14 @@ def _app_url() -> str:
 def phone_catalog(usd_rate, whatsapp_number) -> dict:
     """Everything the phone viewer shows: each design once, newest first, and
     the kinds a shopper can pick from (only kinds that have designs)."""
-    products = get_published_products(sort="newest", page=1, per_page=PHONE_LIMIT).items
+    products = (
+        Product.query.filter_by(status="PUBLISHED")
+        .options(db.selectinload(Product.variants))
+        .order_by(Product.created_at.desc())
+        .limit(PHONE_LIMIT)
+        .all()
+    )
+    Product.preload_photos(products)
     app_url = _app_url()
     items = []
     for index, product in enumerate(products):
@@ -87,12 +97,14 @@ def catalog():
     """Catalog page — newest first, no filters for now."""
     page = request.args.get("page", 1, type=int)
     site_stats.record_page()
+    Settings.preload()
 
     pagination = get_published_products(
         sort="newest",
         page=page,
         per_page=24,
     )
+    Product.preload_photos(pagination.items)
 
     usd_rate = Settings.get_usd_rate()
     instagram_posts = Settings.get_instagram_posts()
@@ -117,6 +129,8 @@ def product_detail(dress_id):
     if not product or product.status not in ("PUBLISHED", "SOLD_OUT"):
         abort(404)
     site_stats.record_page(product.dress_id)
+    Settings.preload()
+    Product.preload_photos([product])
 
     usd_rate = Settings.get_usd_rate()
     whatsapp_number = Settings.get_whatsapp_number()
@@ -151,20 +165,24 @@ def site_event():
 
 @public_bp.route("/img/<int:image_id>")
 def serve_image(image_id):
-    """Serve image bytes from PostgreSQL."""
-    image = db.get_or_404(Image, image_id)
-    product = image.product
-    if (
-        not image.image_data
-        or image.status != "READY"
-        or not product
-        or product.status not in ("PUBLISHED", "SOLD_OUT")
-    ):
+    """Serve image bytes from PostgreSQL, in one query."""
+    row = (
+        db.session.query(Image, Product.status)
+        .join(Product, Product.id == Image.product_id)
+        .options(undefer(Image.image_data))
+        .filter(Image.id == image_id)
+        .first()
+    )
+    if row is None:
+        abort(404)
+    image, status = row
+    if not image.image_data or image.status != "READY" or status not in ("PUBLISHED", "SOLD_OUT"):
         abort(404)
 
     response = make_response(image.image_data)
     response.headers["Content-Type"] = "image/jpeg"
-    response.headers["Cache-Control"] = "public, max-age=86400"  # 1 day
+    # A new photo is saved under a new number, so a photo's bytes never change.
+    response.headers["Cache-Control"] = "public, max-age=2592000, immutable"  # 30 days
     response.headers["X-Content-Type-Options"] = "nosniff"
     return response
 

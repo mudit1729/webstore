@@ -224,3 +224,13 @@ def test_total_survives_the_memory_clear_and_owner_is_separate(client, fresh_lim
     response = client.post("/team/api/owner/unlock", json={"password": OWNER}, headers=HEADERS,
                            environ_overrides={"REMOTE_ADDR": "10.3.0.2"})
     assert response.status_code == 200
+
+
+# 7. a photo over the upload limit says so in words, not "Something went wrong (413)"
+def test_too_big_a_photo_says_so(client, app, monkeypatch):
+    login(client)
+    monkeypatch.setitem(app.config, "MAX_CONTENT_LENGTH", 2048)
+    response = client.post("/team/api/bills/read", data={"photo": (io.BytesIO(b"\xff\xd8" + b"0" * 4096), "bill.jpg")},
+                           headers=HEADERS, content_type="multipart/form-data")
+    assert response.status_code == 400
+    assert response.json == {"error": "That photo is too big to send. Take a new photo with the camera."}

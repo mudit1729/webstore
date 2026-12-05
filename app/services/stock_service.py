@@ -333,9 +333,11 @@ def _has_photo(product: Product) -> bool:
     return product.images.filter_by(type="ORIGINAL", status="READY").filter(Image.image_data.isnot(None)).count() > 0
 
 
-def refresh_product(product: Product) -> None:
-    """Keep the website in step with the pieces: sizes on offer and Sold."""
-    pieces = product.pieces.all()
+def refresh_product(product: Product, pieces: list[Piece] | None = None) -> None:
+    """Keep the website in step with the pieces: sizes on offer and Sold.
+    `pieces` saves a query when the caller has just read them."""
+    if pieces is None:
+        pieces = product.pieces.all()
     if not pieces:
         return
     available = [p for p in pieces if p.status == "IN_STOCK"]

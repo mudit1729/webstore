@@ -30,6 +30,7 @@ from app.models.stock import (
     StockEdit,
     StockLocation,
     StockMove,
+    SupplierBill,
 )
 from app.services.labels import format_inr
 from app.services.stock_reports import format_phone
@@ -89,7 +90,11 @@ def _history(*conditions) -> list[dict]:
 
 def _piece(code) -> Piece:
     code = str(code or "").strip().upper()
-    piece = Piece.query.filter_by(code=code).first() if code else None
+    piece = (
+        Piece.query.options(db.joinedload(Piece.product), db.joinedload(Piece.location),
+                            db.joinedload(Piece.bill).joinedload(SupplierBill.supplier))
+        .filter_by(code=code).first() if code else None
+    )  # what a piece's page and edits read, in one query
     if piece is None:
         raise StockError(f"{code or 'That piece'} is not in the stock list.")
     return piece
@@ -349,12 +354,15 @@ def edit_piece(code, data: dict) -> dict:
     return piece_detail(piece.code)
 
 
-def _website_price(product: Product) -> None:
+def _website_price(product: Product, pieces: list[Piece] | None = None) -> None:
     """The website shows the lowest price of the design's pieces still in stock."""
-    lowest = (
-        db.session.query(func.min(Piece.price_paise))
-        .filter(Piece.product_id == product.id, Piece.status == "IN_STOCK").scalar()
-    )
+    if pieces is not None:
+        lowest = min((p.price_paise for p in pieces if p.status == "IN_STOCK"), default=None)
+    else:
+        lowest = (
+            db.session.query(func.min(Piece.price_paise))
+            .filter(Piece.product_id == product.id, Piece.status == "IN_STOCK").scalar()
+        )
     if lowest and lowest != product.price_inr:
         product.price_inr = lowest
 
@@ -381,14 +389,16 @@ def remove_piece(code) -> dict:
     db.session.add(StockEdit(kind="PIECE_REMOVED", code=piece.code, piece_id=piece.id, changes=changes))
     db.session.delete(piece)
     db.session.flush()
-    if product.pieces.count() == 0 and product.status in ("PUBLISHED", "SOLD_OUT"):
+    left = product.pieces.all()  # one query for the price, sizes and Sold below
+    if not left and product.status in ("PUBLISHED", "SOLD_OUT"):
         product.status = "HIDDEN"  # nothing of it left to sell
         _audit("HIDE", product, reason="its only piece was removed")
     else:
-        _website_price(product)
-        refresh_product(product)
+        _website_price(product, left)
+        refresh_product(product, left)
+    dress_id = product.dress_id  # read before the commit, which would make it ask again
     db.session.commit()
-    return {"removed": code, "dress_id": product.dress_id}
+    return {"removed": code, "dress_id": dress_id}
 
 
 def removed_since(cutoff: datetime) -> list[str]:

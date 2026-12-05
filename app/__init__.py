@@ -32,6 +32,17 @@ def create_app(config_name=None):
     db.init_app(flask_app)
     migrate.init_app(flask_app, db)
 
+    from app import timing
+
+    timing.install(flask_app)
+
+    @flask_app.teardown_request
+    def forget_request_lookups(_error):
+        from flask import g
+
+        g.pop("_photos", None)  # Product.preload_photos and Settings.preload:
+        g.pop("_settings", None)  # good for one request only
+
     # Import models so Alembic sees them
     from app.models import Product, VariantOption, Image, Settings, AuditLog  # noqa: F401
     from app.models import McpOAuthClient, McpOAuthCode, McpOAuthToken  # noqa: F401

@@ -305,6 +305,12 @@ a.btn-primary:hover, button.btn-primary:not([disabled]):hover { background: var(
 .progress span { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
 .progress.busy span { width: 40%; animation: slide 1.2s ease-in-out infinite; }
 @keyframes slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(260%); } }
+/* reading a bill: the step, a clock, and a bar that moves on every second */
+.reading { gap: 10px; }
+.reading-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.reading-time { font-size: 15px; font-weight: 500; white-space: nowrap; }
+.reading .progress { height: 8px; border-radius: 4px; }
+.reading .progress span { border-radius: 4px; transition: width 1s linear; }
 
 /* photos */
 

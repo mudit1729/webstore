@@ -31,6 +31,7 @@ from flask import (
 from PIL import Image as PILImage
 from PIL import ImageOps
 from sqlalchemy.exc import DataError, IntegrityError
+from werkzeug.exceptions import RequestEntityTooLarge
 
 from app.blueprints.stock import stock_bp
 from app.extensions import db
@@ -520,7 +521,12 @@ def _json() -> dict:
 
 
 def _photo_from_request() -> bytes:
-    upload = request.files.get("photo")
+    try:
+        upload = request.files.get("photo")
+    except RequestEntityTooLarge:
+        # Over MAX_CONTENT_LENGTH. The app sends a smaller copy, so this is a
+        # phone that couldn't make one: say so in words, not as a bare 413.
+        raise StockError("That photo is too big to send. Take a new photo with the camera.") from None
     if upload is None:
         raise StockError("Add a photo.")
     raw = upload.read()

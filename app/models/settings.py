@@ -1,6 +1,9 @@
 from datetime import datetime, timezone
 import re
 from urllib.parse import urlsplit
+
+from flask import g, has_request_context
+
 from app.extensions import db
 
 
@@ -16,7 +19,16 @@ class Settings(db.Model):
     )
 
     @staticmethod
+    def preload():
+        """Read every setting in one query; Settings.get then answers from it,
+        for the rest of this request only."""
+        if has_request_context():
+            g._settings = {row.key: row.value for row in Settings.query.all()}
+
+    @staticmethod
     def get(key, default=None):
+        if has_request_context() and "_settings" in g:
+            return g._settings.get(key, default)
         row = db.session.get(Settings, key)
         return row.value if row else default
 
@@ -29,6 +41,8 @@ class Settings(db.Model):
             row = Settings(key=key, value=str(value))
             db.session.add(row)
         db.session.commit()
+        if has_request_context():
+            g.pop("_settings", None)  # a page's preloaded copy is now out of date
         return row
 
     @staticmethod

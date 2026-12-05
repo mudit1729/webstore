@@ -88,11 +88,12 @@ Deploying runs `flask db upgrade`, which adds the stock tables
    app's (`scan.js`), which also works with no signal.
 5. Shop settings (in Master): fill in the address so it appears on bills.
 
-## Printing tags from the phone (Bluetooth)
+## Printing tags from the phone (Bluetooth or cable)
 
-Stock in's last step prints straight to a Bluetooth Low Energy label printer:
-the shop's **Phomemo M110** (it shows up as `M110-…`), or any label printer
-that understands TSPL (most cheap 2-inch thermal label printers do).
+Stock in's last step prints straight to a label printer, by Bluetooth Low
+Energy or by a USB cable plugged into the phone: the shop's **Phomemo M110**
+(it shows up as `M110-…`), or any label printer that understands TSPL (most
+cheap 2-inch thermal label printers do).
 
 - **Printer settings** on the tags screen: **Label size** is 40 × 30 mm (the
   shop's rolls) or 50 × 25 mm. **Printer make** is worked out from the
@@ -106,12 +107,17 @@ that understands TSPL (most cheap 2-inch thermal label printers do).
   any phone before connecting from Rangoli Team.
 - If a Phomemo printer ever stops printing and its light says it is waiting
   for data, switch it off and on: it is holding half a tag.
-- **Android:** use Chrome. Tap **Connect** on the tags screen and pick the
+- **Android:** use Chrome. Tap **Bluetooth** on the tags screen and pick the
   printer; the phone remembers it.
+- **Cable (Android or a laptop, Chrome):** plug the printer into the phone
+  (a USB-C cable, or an OTG adapter), tap **Cable** and pick it. The phone
+  remembers it and connects again when the cable goes back in. Not tried yet
+  on the shop's M110 over a cable.
 - **Mac or PC:** Chrome works too; no pairing in the computer's Bluetooth
   settings is needed.
 - **iPhone:** Safari and Chrome on iPhone have no Web Bluetooth. Open the app
-  in the free **Bluefy** browser instead.
+  in the free **Bluefy** browser instead. No iPhone browser can use a printer
+  on a cable (iOS has no WebUSB or Web Serial): use Bluetooth.
 - Use **Print a test tag** first. If the tag comes out black, tick **Flip the
   colours**; if it prints upside down, tick **Turn tags around**; if it is faint,
   raise **Darkness**. A 300 dpi printer needs **Printer resolution** changed.
@@ -202,7 +208,9 @@ tiles, in the same order.
   and answer `403 owner_locked` without it. The bill page `/bill/<token>` is
   public with an unguessable token.
 - `app/static/stock/bt-print.js` draws each tag on a canvas and sends it to
-  the printer over Web Bluetooth (Phomemo's commands or a TSPL bitmap).
+  the printer over Web Bluetooth or WebUSB (Phomemo's commands or a TSPL
+  bitmap). On a cable it uses the printer interface (class 7) if there is
+  one, else a vendor or serial (CDC data) one.
 - `app/static/stock/scan.js` reads tag barcodes (Code 128) from the camera on
   phones whose browser has no `BarcodeDetector`, which is every iPhone. It
   checks lines across the middle of the picture at a few angles, needs the

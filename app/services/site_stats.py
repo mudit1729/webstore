@@ -5,8 +5,9 @@ Nothing is stored that could follow a person: no cookies, no IP address.
 Each visitor is a hash of the day, their address and their browser, so the
 same person counts once a day and is a stranger again tomorrow. Search
 engines, link previews and the shop's own signed-in phones aren't counted.
-Stats must never get in the way of the shop window, so recording swallows
-its own errors.
+Stats must never get in the way of the shop window: recording swallows its
+own errors, and the row is saved by a background thread after the page has
+gone (SITE_STATS_INLINE saves it straight away, for tests).
 """
 from __future__ import annotations
 
@@ -14,7 +15,9 @@ import hashlib
 import json
 import logging
 import re
+import threading
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
@@ -96,17 +99,50 @@ def _source() -> str:
     return "other"
 
 
-def _record(kind: str, dress_id: str = "", detail: str = "", source: str = "") -> bool:
-    now = utcnow()
-    day = now.astimezone(IST).date()
-    visitor = _visitor(day)
-    day_start = datetime(day.year, day.month, day.day, tzinfo=IST).astimezone(timezone.utc)
-    if SiteEvent.query.filter(SiteEvent.visitor == visitor, SiteEvent.at >= day_start).count() >= MAX_EVENTS_PER_DAY:
+_writer: ThreadPoolExecutor | None = None
+_writer_lock = threading.Lock()
+
+
+def _background() -> ThreadPoolExecutor:
+    global _writer
+    with _writer_lock:
+        if _writer is None:
+            _writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="site-stats")
+        return _writer
+
+
+def _save(row: dict) -> bool:
+    """Add one event, unless this visitor has already sent a day's worth."""
+    try:
+        day = row["at"].astimezone(IST).date()
+        day_start = datetime(day.year, day.month, day.day, tzinfo=IST).astimezone(timezone.utc)
+        if SiteEvent.query.filter(SiteEvent.visitor == row["visitor"], SiteEvent.at >= day_start).count() >= MAX_EVENTS_PER_DAY:
+            return False
+        db.session.add(SiteEvent(**row))
+        db.session.commit()
+        return True
+    except Exception:
+        db.session.rollback()
+        logger.exception("Could not save a website event")
         return False
-    device = "phone" if PHONE.search(request.headers.get("User-Agent", "")) else "laptop"
-    db.session.add(SiteEvent(at=now, visitor=visitor, kind=kind, dress_id=dress_id, detail=detail,
-                             device=device, source=source))
-    db.session.commit()
+
+
+def _save_later(app, row: dict) -> bool:
+    with app.app_context():
+        return _save(row)
+
+
+def _record(kind: str, dress_id: str = "", detail: str = "", source: str = "") -> bool:
+    """Note it from the request, then save it off the page's critical path."""
+    now = utcnow()
+    row = {
+        "at": now, "visitor": _visitor(now.astimezone(IST).date()), "kind": kind, "dress_id": dress_id,
+        "detail": detail, "source": source,
+        "device": "phone" if PHONE.search(request.headers.get("User-Agent", "")) else "laptop",
+    }
+    if current_app.config.get("SITE_STATS_INLINE"):
+        return _save(row)
+    _background().submit(_save_later, current_app._get_current_object(), row)
     return True
 
 

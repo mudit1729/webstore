@@ -1,4 +1,5 @@
-/* Rangoli Stock: print tags from the phone on a Bluetooth label printer.
+/* Rangoli Stock: print tags from the phone on a label printer, by Bluetooth
+ * or by a USB cable plugged into the phone.
  *
  * Each tag is drawn on a canvas at the printer's own resolution (so the
  * preview is exactly what prints, ₹ sign included) and sent in the printer's
@@ -7,6 +8,8 @@
  * Tags are 40 × 30 mm or 50 × 25 mm, to match the roll in the printer.
  * Web Bluetooth works in Chrome on Android and on laptops; iPhones need a
  * browser such as Bluefy. The printer has to speak Bluetooth Low Energy.
+ * A printer on a cable goes through WebUSB, which Chrome on Android and on
+ * laptops has; no iPhone browser has it.
  */
 (() => {
   'use strict';
@@ -51,8 +54,15 @@
   const settings = load();
   const saveSettings = () => { try { localStorage.setItem(KEY, JSON.stringify(settings)); } catch (e) { /* no storage */ } };
 
-  const supported = !!(navigator.bluetooth && window.isSecureContext);
-  const state = { status: 'idle', name: settings.name || '', done: 0, total: 0, error: '' };
+  const bluetooth = !!(navigator.bluetooth && window.isSecureContext);
+  const usb = !!(navigator.usb && window.isSecureContext);
+  const supported = bluetooth || usb;
+  // The remembered printer is on a cable when its id starts with 'usb:'.
+  const usbSaved = () => String(settings.deviceId || '').startsWith('usb:') && !!settings.usb;
+  const state = {
+    status: 'idle', name: settings.name || '', done: 0, total: 0, error: '',
+    via: usbSaved() ? 'usb' : settings.deviceId ? 'bluetooth' : '', // how the printer is reached
+  };
   const listeners = new Set();
   const changed = () => listeners.forEach((fn) => { try { fn(state); } catch (e) { /* ignore */ } });
   const set = (patch) => { Object.assign(state, patch); changed(); };
@@ -325,6 +335,8 @@
   // then "print and feed to the next gap". The print head is 48 mm wide and
   // the roll sits in the middle of it, so the tag is centred on the head.
   const PHOMEMO_NAME = /^(M\d{2,3}|T0\d)\b/i;
+  const PHOMEMO_USB_NAME = /\bphomemo\b|\b(M\d{2,3}|T0\d)\b/i;
+  const PHOMEMO_VENDOR = 0x0493; // the USB chip maker in Phomemo printers (M110: 0493:8760)
   const PHOMEMO_HEAD_MM = 48;
 
   function phomemoLabel(label) {
@@ -368,6 +380,16 @@
   // then sits waiting for the rest and prints nothing until it is restarted.
   async function sendPhomemo(job) {
     const end = job.length - 8;
+    if (usbLink) {
+      // A cable needs no pacing, but the settings still go first, in order.
+      await write(job.slice(0, 4));
+      await write(job.slice(4, 8));
+      await write(job.slice(8, 11));
+      await write(job.slice(11, end));
+      done = false;
+      await write(job.slice(end));
+      return;
+    }
     await write(job.slice(0, 4), { raw: true }); await sleep(30); // print speed
     await write(job.slice(4, 8), { raw: true }); await sleep(30); // darkness
     await write(job.slice(8, 11), { raw: true }); await sleep(30); // labels with gaps
@@ -381,7 +403,12 @@
   /** 'phomemo' or 'tspl': chosen in the settings, or worked out from the printer's name. */
   function language() {
     if (settings.lang === 'phomemo' || settings.lang === 'tspl') return settings.lang;
-    return PHOMEMO_NAME.test(state.name || settings.name || '') ? 'phomemo' : 'tspl';
+    const name = state.name || settings.name || '';
+    if (usbSaved()) {
+      // On a cable the name is the USB product name, e.g. "M110" or "Phomemo M110".
+      if (settings.usb.vendorId === PHOMEMO_VENDOR || PHOMEMO_USB_NAME.test(name)) return 'phomemo';
+    }
+    return PHOMEMO_NAME.test(name) ? 'phomemo' : 'tspl';
   }
 
   // ── Bluetooth ──────────────────────────────────────────────────────────
@@ -395,6 +422,9 @@
     const v = new Uint8Array(e.target.value.buffer);
     if (v[0] === 0x1a && v[1] === 0x0f) done = true;
   }
+
+  /** Is a printer open, by either way? */
+  const linked = () => !!(channel || usbLink);
 
   /** Wait for the printer to say the tag is out, or for a fixed time if it never says. */
   async function untilPrinted(ms) {
@@ -416,6 +446,16 @@
   function onDisconnected() {
     channel = null;
     if (state.status !== 'printing') set({ status: 'idle' });
+  }
+
+  /** Let go of the Bluetooth printer, e.g. when a cable printer is chosen instead. */
+  function dropBluetooth() {
+    if (device) {
+      device.removeEventListener('gattserverdisconnected', onDisconnected);
+      try { device.gatt.disconnect(); } catch (e) { /* gone */ }
+    }
+    device = null;
+    channel = null;
   }
 
   async function findChannel(server) {
@@ -442,6 +482,7 @@
 
   async function open(dev) {
     set({ status: 'connecting', error: '' });
+    dropUsb();
     if (dev !== device) {
       if (device) device.removeEventListener('gattserverdisconnected', onDisconnected);
       device = dev;
@@ -460,18 +501,188 @@
     chunk = withResponse ? 180 : 20;
     settings.deviceId = device.id;
     settings.name = device.name || 'Label printer';
+    delete settings.usb;
     saveSettings();
-    set({ status: 'connected', name: settings.name });
+    set({ status: 'connected', name: settings.name, via: 'bluetooth' });
   }
 
-  /** Pick a printer from the phone's Bluetooth list. Needs a tap. */
-  async function choose() {
-    if (!supported) throw new Error("This browser can't reach Bluetooth printers.");
+  // ── USB cable (WebUSB) ─────────────────────────────────────────────────
+  // Whatever is on the cable shows in the list. The printer's own interface
+  // (class 7) is used if there is one, else a vendor one, else a serial
+  // (CDC data) one: Phomemo printers offer both a printer and a serial port.
+  const USB_CHUNK = 4096;
+  const USB_RANK = { 7: 0, 0xff: 1, 0x0a: 2 };
+  let usbDev = null;  // the USBDevice
+  let usbLink = null; // { iface, alt, out, inn } once the interface is claimed
+  let usbHeard = false; // the printer has said "printed" over the cable at least once
+  let usbOpening = null;
+
+  const usbInfo = (d) => ({ vendorId: d.vendorId, productId: d.productId, serialNumber: d.serialNumber || '', productName: d.productName || '' });
+  const hex = (n) => (n || 0).toString(16).padStart(4, '0');
+  const usbKey = (d) => `usb:${hex(d.vendorId)}:${hex(d.productId)}:${d.serialNumber || ''}`;
+  const sameUsb = (d, saved) => !!(d && saved && d.vendorId === saved.vendorId && d.productId === saved.productId
+    && (!saved.serialNumber || (d.serialNumber || '') === saved.serialNumber));
+
+  /** Interfaces with a bulk OUT endpoint, best first. */
+  function usbChoices(dev) {
+    const out = [];
+    for (const iface of dev.configuration.interfaces) {
+      for (const alt of iface.alternates) {
+        const bulk = (dir) => alt.endpoints.find((e) => e.type === 'bulk' && e.direction === dir);
+        const o = bulk('out');
+        if (!o) continue;
+        const i = bulk('in');
+        out.push({
+          rank: alt.interfaceClass in USB_RANK ? USB_RANK[alt.interfaceClass] : 3,
+          iface: iface.interfaceNumber, alt: alt.alternateSetting, out: o.endpointNumber, inn: i ? i.endpointNumber : null,
+        });
+      }
+    }
+    return out.sort((a, b) => a.rank - b.rank);
+  }
+
+  /** Read the printer's replies; a Phomemo printer says 1A 0F 0C when a tag is out. */
+  async function usbListen(dev, link) {
+    while (usbDev === dev && usbLink === link && dev.opened) {
+      let r;
+      try { r = await dev.transferIn(link.inn, 64); } catch (e) { return; } // closed, unplugged or not readable
+      if (r.status === 'stall') {
+        try { await dev.clearHalt('in', link.inn); } catch (e) { return; }
+        await sleep(500);
+        continue;
+      }
+      const v = r.data ? new Uint8Array(r.data.buffer, r.data.byteOffset, r.data.byteLength) : new Uint8Array(0);
+      if (!v.length) { await sleep(250); continue; } // nothing said: don't spin
+      for (let k = 0; k + 1 < v.length; k += 1) {
+        if (v[k] === 0x1a && v[k + 1] === 0x0f) { done = true; usbHeard = true; }
+      }
+    }
+  }
+
+  function dropUsb() {
+    const dev = usbDev;
+    usbDev = null;
+    usbLink = null;
+    if (dev && dev.opened) dev.close().catch(() => { /* gone */ });
+  }
+
+  async function openUsbDevice(dev) {
+    set({ status: 'connecting', error: '' });
+    dropBluetooth();
+    if (usbDev && usbDev !== dev) dropUsb();
+    usbDev = dev;
+    usbLink = null;
+    const name = dev.productName || 'Label printer';
+    try {
+      if (!dev.opened) await dev.open();
+      if (!dev.configuration) await dev.selectConfiguration(1);
+    } catch (e) {
+      usbDev = null;
+      if (e && e.name === 'SecurityError') throw new Error('Allow this site to use the printer, then tap Cable again.');
+      throw new Error(`${name} could not be opened. Unplug the cable, plug it in again, then tap Cable.`);
+    }
+    // Take the best interface the phone lets us have.
+    let link = null;
+    for (const c of usbChoices(dev)) {
+      try {
+        const iface = dev.configuration.interfaces.find((f) => f.interfaceNumber === c.iface);
+        if (!(iface && iface.claimed)) await dev.claimInterface(c.iface);
+        if (c.alt) await dev.selectAlternateInterface(c.iface, c.alt);
+        link = c;
+        break;
+      } catch (e) { /* in use by the system: try the next one */ }
+    }
+    if (!link) {
+      dropUsb();
+      throw new Error(`${name} has no printer channel this app can use. Check it is a label printer, and that no other app is using it.`);
+    }
+    usbLink = link;
+    usbHeard = false;
+    settings.deviceId = usbKey(dev);
+    settings.usb = usbInfo(dev);
+    settings.name = name;
+    saveSettings();
+    if (link.inn != null) usbListen(dev, link);
+    set({ status: 'connected', name, via: 'usb' });
+  }
+
+  /** Open a USB printer once, even if two callers ask at the same time. */
+  async function openUsb(dev) {
+    if (usbOpening) return usbOpening;
+    usbOpening = openUsbDevice(dev).finally(() => { usbOpening = null; });
+    return usbOpening;
+  }
+
+  /** Pick the printer on the cable. Needs a tap. */
+  async function chooseUsb() {
+    if (!usb) throw new Error("This browser can't use a printer on a cable.");
+    let dev;
+    try {
+      dev = await navigator.usb.requestDevice({ filters: [] });
+    } catch (e) {
+      set({ status: linked() ? 'connected' : 'idle' });
+      if (e && e.name === 'NotFoundError') return false; // closed the list without choosing
+      if (e && e.name === 'SecurityError') throw new Error('Allow this site to use the printer, then tap Cable again.');
+      throw new Error('Plug the printer in with the cable and tap Cable.');
+    }
+    try {
+      await openUsb(dev);
+    } catch (e) {
+      set({ status: 'error', error: e.message });
+      throw e;
+    }
+    return true;
+  }
+
+  /** The remembered cable printer, if it is plugged in and this site may use it. */
+  async function knownUsb() {
+    if (!usb || !usbSaved()) return null;
+    if (usbDev && sameUsb(usbDev, settings.usb)) return usbDev;
+    return (await navigator.usb.getDevices()).find((d) => sameUsb(d, settings.usb)) || null;
+  }
+
+  async function usbWrite(bytes) {
+    for (let i = 0; i < bytes.length; i += USB_CHUNK) {
+      const part = bytes.slice(i, i + USB_CHUNK);
+      if (!usbDev || !usbLink) throw new Error('The printer cable came out.');
+      let r = await usbDev.transferOut(usbLink.out, part);
+      if (r.status === 'stall') { // the printer refused the packet: clear it and try once more
+        await usbDev.clearHalt('out', usbLink.out);
+        r = await usbDev.transferOut(usbLink.out, part);
+        if (r.status === 'stall') throw new Error('The printer did not take the tag.');
+      }
+    }
+  }
+
+  if (usb) {
+    // The cable goes in: open the remembered printer, so the card updates by itself.
+    navigator.usb.addEventListener('connect', (e) => {
+      if (usbLink || channel || !usbSaved() || !sameUsb(e.device, settings.usb)) return;
+      if (state.status === 'printing' || state.status === 'connecting') return;
+      openUsb(e.device).catch(() => set({ status: 'idle' }));
+    });
+    navigator.usb.addEventListener('disconnect', (e) => {
+      if (!usbDev || e.device !== usbDev) return;
+      const printing = state.status === 'printing';
+      usbDev = null;
+      usbLink = null;
+      if (printing) {
+        set({ status: 'error', error: `The printer cable came out after ${state.done} of ${state.total} tags. Plug it in again, then print again.` });
+      } else {
+        set({ status: 'idle' });
+      }
+    });
+  }
+
+  /** Pick a printer: kind 'usb' for one on the cable, else from the phone's Bluetooth list. Needs a tap. */
+  async function choose(kind) {
+    if (kind === 'usb' || (kind !== 'bluetooth' && !bluetooth && usb)) return chooseUsb();
+    if (!bluetooth) throw new Error("This browser can't reach Bluetooth printers.");
     let dev;
     try {
       dev = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: SERVICES });
     } catch (e) {
-      set({ status: channel ? 'connected' : 'idle' });
+      set({ status: linked() ? 'connected' : 'idle' });
       if (e && e.name === 'NotFoundError') return false; // closed the list without choosing
       if (e && e.name === 'SecurityError') throw new Error('Tap Connect and pick the printer.'); // the tap was too long ago
       throw new Error('Bluetooth is off or not allowed. Turn it on and allow Bluetooth for this site.');
@@ -487,8 +698,15 @@
 
   /** Reconnect to the printer chosen before, without asking. */
   async function reconnect() {
-    if (!supported || channel) return !!channel;
+    if (!supported || linked()) return linked();
     try {
+      if (usbSaved()) {
+        const known = await knownUsb();
+        if (!known) return false;
+        await openUsb(known);
+        return true;
+      }
+      if (!bluetooth) return false;
       if (device) { await open(device); return true; }
       if (!navigator.bluetooth.getDevices || !settings.deviceId) return false;
       const known = (await navigator.bluetooth.getDevices()).find((d) => d.id === settings.deviceId);
@@ -502,6 +720,7 @@
   }
 
   async function write(bytes, opts = {}) {
+    if (usbLink) { await usbWrite(bytes); return; }
     if (opts.raw && channel.properties.writeWithoutResponse) {
       const size = opts.size || bytes.length;
       for (let i = 0; i < bytes.length; i += size) {
@@ -529,12 +748,15 @@
 
   /** Print the tags one after another. Resolves with how many were sent. */
   async function print(labels) {
-    const remembered = !!(device || (settings.deviceId && navigator.bluetooth && navigator.bluetooth.getDevices));
-    if (!channel && !(await reconnect())) {
+    const onCable = usbSaved();
+    const remembered = onCable ? usb : !!(device || (settings.deviceId && navigator.bluetooth && navigator.bluetooth.getDevices));
+    if (!linked() && !(await reconnect())) {
       // A remembered printer that did not answer is off or away; the pick-a-printer list needs a fresh tap by now.
+      if (remembered && onCable) throw new Error('The printer was not found. Plug the printer in with the cable and tap Cable.');
       if (remembered) throw new Error('The printer was not found. Switch it on and keep it close, then tap Connect.');
       if (!(await choose())) throw new Error('Choose the label printer first.');
     }
+    const cable = !!usbLink;
     set({ status: 'printing', done: 0, total: labels.length, error: '' });
     await fontsReady;
     try {
@@ -543,39 +765,41 @@
         if (phomemo) await sendPhomemo(phomemoLabel(labels[i]));
         else await write(tsplLabel(labels[i]));
         set({ done: state.done + 1 });
-        // let the printer finish this tag before the next arrives
-        if (phomemo) await untilPrinted(8000);
-        else if (i < labels.length - 1) await sleep(withResponse ? 200 : 700);
+        // let the printer finish this tag before the next arrives. On a cable,
+        // wait for its "printed" reply only once it has been heard to send one.
+        if (phomemo) await untilPrinted(cable && !usbHeard ? 2500 : 8000);
+        else if (i < labels.length - 1) await sleep(cable || withResponse ? 200 : 700);
       }
       await sleep(300);
       set({ status: 'connected' });
       return labels.length;
     } catch (e) {
-      const lost = !(device && device.gatt.connected);
-      if (lost) channel = null;
-      const message = lost
-        ? `The printer disconnected after ${state.done} of ${state.total} tags. Check it is on and close by, then print again.`
-        : `The printer stopped after ${state.done} of ${state.total} tags. Print again.`;
+      const lost = cable ? !(usbDev && usbDev.opened) : !(device && device.gatt.connected);
+      if (lost) { channel = null; if (cable) { usbDev = null; usbLink = null; } }
+      const message = lost && cable
+        ? `The printer cable came out after ${state.done} of ${state.total} tags. Plug it in again, then print again.`
+        : lost
+          ? `The printer disconnected after ${state.done} of ${state.total} tags. Check it is on and close by, then print again.`
+          : `The printer stopped after ${state.done} of ${state.total} tags. Print again.`;
       set({ status: lost ? 'error' : 'connected', error: message });
       throw new Error(message);
     }
   }
 
   function forget() {
-    if (device) {
-      device.removeEventListener('gattserverdisconnected', onDisconnected);
-      try { device.gatt.disconnect(); } catch (e) { /* gone */ }
-    }
-    device = null;
-    channel = null;
+    dropBluetooth();
+    dropUsb();
     delete settings.deviceId;
     delete settings.name;
+    delete settings.usb;
     saveSettings();
-    set({ status: 'idle', name: '', error: '' });
+    set({ status: 'idle', name: '', error: '', via: '' });
   }
 
   window.RangoliPrinter = {
     supported,
+    bluetooth,
+    usb,
     state,
     settings,
     saveSettings,
@@ -587,7 +811,7 @@
     reconnect,
     print,
     forget,
-    connected: () => !!channel,
+    connected: linked,
     tspl: tsplLabel,
     phomemo: phomemoLabel,
     code128,
