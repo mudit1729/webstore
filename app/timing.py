@@ -14,7 +14,7 @@ from flask import g, has_request_context
 from sqlalchemy import event
 from sqlalchemy.engine import make_url
 
-PUBLIC_PROXY = (".rlwy.net", ".up.railway.app")  # Railway's public TCP proxy addresses
+PUBLIC_PROXY = (".rlwy.net", ".railway.app")  # Railway's public TCP proxy addresses
 
 
 def _query_started(conn, cursor, statement, parameters, context, executemany):

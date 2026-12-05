@@ -102,7 +102,7 @@ def normalise(raw: dict) -> dict:
 def _model_refused(exc: Exception) -> bool:
     """True when another model may do better: Google turned this one down
     (unknown name, no access), or it was too slow, busy or out of quota."""
-    code = getattr(exc, "code", None)
+    code = getattr(exc, "code", None) or getattr(getattr(exc, "cause", None), "code", None)  # RetryError wraps it
     try:
         return int(code) in (400, 403, 404, 429, 500, 503, 504)
     except (TypeError, ValueError):
@@ -127,7 +127,8 @@ def read_bill(jpeg: bytes) -> dict:
             response = genai.GenerativeModel(name).generate_content(
                 [PROMPT, {"mime_type": "image/jpeg", "data": jpeg}],
                 generation_config={"response_mime_type": "application/json", "temperature": 0},
-                request_options={"timeout": LAST_TIMEOUT if last else FIRST_TIMEOUT},
+                # retry None: the client would otherwise retry a busy (503) model for 10 minutes
+                request_options={"timeout": LAST_TIMEOUT if last else FIRST_TIMEOUT, "retry": None},
             )
             raw = json.loads(response.text)
             logger.info("Bill read by %s in %.1f s", name, time.monotonic() - started)

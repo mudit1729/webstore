@@ -36,6 +36,7 @@ DEFAULT_DAYS = 30
 KEEP_DAYS = 400  # older events are deleted
 MAX_EVENTS_PER_DAY = 400  # per visitor: a page that loops can't flood the table
 TOP_DESIGNS = 10
+MAX_WAITING = 1000  # events not yet saved; past this they are dropped, not queued
 
 # Things the page itself reports (the server notes page opens on its own).
 CLIENT_KINDS = {"pick", "card", "grid", "whatsapp", "insta"}
@@ -101,6 +102,7 @@ def _source() -> str:
 
 _writer: ThreadPoolExecutor | None = None
 _writer_lock = threading.Lock()
+_waiting = 0  # events handed to the writer and not saved yet
 
 
 def _background() -> ThreadPoolExecutor:
@@ -122,14 +124,22 @@ def _save(row: dict) -> bool:
         db.session.commit()
         return True
     except Exception:
-        db.session.rollback()
         logger.exception("Could not save a website event")
+        try:
+            db.session.rollback()
+        except Exception:
+            logger.exception("Could not roll back after a website event")
         return False
 
 
 def _save_later(app, row: dict) -> bool:
-    with app.app_context():
-        return _save(row)
+    global _waiting
+    try:
+        with app.app_context():
+            return _save(row)
+    finally:
+        with _writer_lock:
+            _waiting -= 1
 
 
 def _record(kind: str, dress_id: str = "", detail: str = "", source: str = "") -> bool:
@@ -142,7 +152,13 @@ def _record(kind: str, dress_id: str = "", detail: str = "", source: str = "") -
     }
     if current_app.config.get("SITE_STATS_INLINE"):
         return _save(row)
-    _background().submit(_save_later, current_app._get_current_object(), row)
+    global _waiting
+    writer = _background()
+    with _writer_lock:
+        if _waiting >= MAX_WAITING:  # a page or script sending faster than the database takes them
+            return False
+        _waiting += 1
+    writer.submit(_save_later, current_app._get_current_object(), row)
     return True
 
 
@@ -248,6 +264,7 @@ def website_report(days=None) -> dict:
     devices = Counter(device_of.values())
     top = sorted(set(seen) | set(taps), key=lambda d: (-seen[d], -taps[d], d))[:TOP_DESIGNS]
     products = {p.dress_id: p for p in Product.query.filter(Product.dress_id.in_(top)).all()} if top else {}
+    Product.preload_photos(products.values())
     designs = []
     for dress_id in top:
         product = products.get(dress_id)

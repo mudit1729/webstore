@@ -778,6 +778,7 @@ def api_product_photo_file(dress_id):
         image = (
             product.images.filter_by(type="ORIGINAL", status="READY")
             .filter(ProductImage.image_data.isnot(None))
+            .options(db.undefer(ProductImage.image_data))
             .order_by(ProductImage.version.desc())
             .first()
         )

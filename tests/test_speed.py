@@ -1,9 +1,11 @@
 """Fewer trips to the database: pages look photos, sizes and settings up once,
 photo bytes load only for /img, website stats are saved off the page's path,
 and every response says how long it and its queries took."""
+import asyncio
 import logging
 import re
 import threading
+import time
 
 import pytest
 from flask import Flask
@@ -164,17 +166,82 @@ def test_website_stats_are_saved_after_the_page_has_gone(client, app):
 
 
 def test_a_stats_row_that_cannot_be_saved_is_logged_not_shown(client, monkeypatch, caplog):
-    def broken(row):
+    def broken():
         raise RuntimeError("disk full")
 
-    monkeypatch.setattr(site_stats, "SiteEvent", broken)
+    monkeypatch.setattr(db.session, "commit", broken)
     assert client.get("/", headers=BROWSER).status_code == 200
-    assert "Could not save a website event" in [r.getMessage() for r in caplog.records]
+    logged = [r.getMessage() for r in caplog.records]
+    assert "Could not save a website event" in logged
+    assert "Could not roll back after a website event" not in logged
+    assert SiteEvent.query.count() == 0
+
+
+def test_a_failed_rollback_is_logged_too(client, monkeypatch, caplog):
+    def broken():
+        raise RuntimeError("connection lost")
+
+    monkeypatch.setattr(db.session, "commit", broken)
+    monkeypatch.setattr(db.session, "rollback", broken)
+    assert client.get("/", headers=BROWSER).status_code == 200
+    logged = [r.getMessage() for r in caplog.records]
+    assert "Could not save a website event" in logged
+    assert "Could not roll back after a website event" in logged
+
+
+def test_stats_are_dropped_when_too_many_are_waiting(app, monkeypatch):
+    monkeypatch.setitem(app.config, "SITE_STATS_INLINE", False)
+    monkeypatch.setattr(site_stats, "_writer", None)
+    monkeypatch.setattr(site_stats, "_waiting", site_stats.MAX_WAITING)
+    with app.test_request_context("/", headers=BROWSER):
+        assert site_stats.record_page() is False
+    assert site_stats._waiting == site_stats.MAX_WAITING
+    site_stats._background().shutdown(wait=True)
+
+
+def test_pages_are_served_side_by_side():
+    from app.asgi import PooledWsgiToAsgi
+
+    bare = Flask("side-by-side")
+    threads = []
+
+    @bare.get("/slow")
+    def slow():
+        threads.append(threading.current_thread().name)
+        time.sleep(0.3)
+        return "ok"
+
+    asgi = PooledWsgiToAsgi(bare)
+
+    async def one():
+        sent = []
+        scope = {"type": "http", "method": "GET", "path": "/slow", "raw_path": b"/slow", "query_string": b"",
+                 "headers": [(b"host", b"shop.test")], "server": ("shop.test", 80), "client": ("10.0.0.1", 5000),
+                 "scheme": "http", "http_version": "1.1", "root_path": ""}
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message):
+            sent.append(message)
+
+        await asgi(scope, receive, send)
+        return sent
+
+    async def three():
+        return await asyncio.gather(one(), one(), one())
+
+    started = time.monotonic()
+    answers = asyncio.run(three())
+    assert time.monotonic() - started < 0.8  # one after another would take 0.9 s or more
+    assert len(set(threads)) == 3
+    assert [a[0]["status"] for a in answers] == [200, 200, 200]
+    assert all(b"".join(m.get("body", b"") for m in a[1:]) == b"ok" for a in answers)
 
 
 @pytest.mark.parametrize("uri, warned", [
     ("postgresql://postgres:hunter2@mainline.proxy.rlwy.net:44131/railway", True),
-    ("postgresql://postgres:hunter2@roundhouse.up.railway.app:5432/railway", True),
+    ("postgresql://postgres:hunter2@containers-us-west-12.railway.app:6543/railway", True),
     ("postgresql://postgres:hunter2@postgres.railway.internal:5432/railway", False),
     ("postgresql://localhost/rangoli", False),
     ("sqlite:///shop.db", False),

@@ -162,7 +162,7 @@ def test_model_reprs_and_product_properties(ctx):
 @pytest.fixture
 def gemini(monkeypatch):
     """Fake google.generativeai; `script` maps model name -> text or exception."""
-    state = types.SimpleNamespace(script={}, used=[], timeouts=[], key=None)
+    state = types.SimpleNamespace(script={}, used=[], timeouts=[], retries=[], key=None)
 
     class FakeModel:
         def __init__(self, name):
@@ -171,6 +171,7 @@ def gemini(monkeypatch):
         def generate_content(self, *a, **k):
             state.used.append(self.name)
             state.timeouts.append(k["request_options"]["timeout"])
+            state.retries.append(k["request_options"].get("retry", "the client's own"))
             out = state.script[self.name]
             if isinstance(out, Exception):
                 raise out
@@ -227,6 +228,18 @@ def test_read_bill_falls_back_when_the_model_is_slow_or_busy(ctx, gemini, code):
     assert bill_reader.read_bill(b"x")["supplier"] == "ABC"
     assert gemini.used == [bill_reader.DEFAULT_MODEL, bill_reader.FALLBACK_MODEL]
     assert gemini.timeouts == [bill_reader.FIRST_TIMEOUT, bill_reader.LAST_TIMEOUT]
+    assert gemini.retries == [None, None]  # no hidden retries before the next model
+
+
+def test_read_bill_falls_back_when_retries_ran_out(ctx, gemini):
+    from google.api_core import exceptions as google_errors
+
+    ctx.config["GEMINI_API_KEY"] = "k"
+    busy = google_errors.ServiceUnavailable("The model is overloaded.")
+    gemini.script[bill_reader.DEFAULT_MODEL] = google_errors.RetryError("Deadline of 600.0s exceeded", busy)
+    gemini.script[bill_reader.FALLBACK_MODEL] = GOOD
+    assert bill_reader.read_bill(b"x")["supplier"] == "ABC"
+    assert gemini.used == [bill_reader.DEFAULT_MODEL, bill_reader.FALLBACK_MODEL]
 
 
 def test_read_bill_other_errors_do_not_fall_back(ctx, gemini):
