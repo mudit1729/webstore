@@ -496,7 +496,7 @@
       `Paid by ${s.payment_label}`, '',
       s.bill_url, '',
       'See our latest pieces: https://www.rangoli-boutique.com/?ref=bill', // ?ref=bill: counted under Website
-      'Instagram: https://www.instagram.com/rang_b2009/',
+      'Instagram: https://www.instagram.com/rangoli.poonam/',
     ].join('\n');
   }
   const waLink = (s) => `https://wa.me/${waNumber(s.customer_phone)}?text=${encodeURIComponent(billMessage(s))}`;

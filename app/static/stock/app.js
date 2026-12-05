@@ -1224,7 +1224,7 @@
 
   // Every bill message ends with the shop's website and Instagram. ?ref=bill
   // lets Master's Website count the people who came from a bill.
-  const SHOP_LINKS = ['', 'See our latest pieces: https://www.rangoli-boutique.com/?ref=bill', 'Instagram: https://www.instagram.com/rang_b2009/'];
+  const SHOP_LINKS = ['', 'See our latest pieces: https://www.rangoli-boutique.com/?ref=bill', 'Instagram: https://www.instagram.com/rangoli.poonam/'];
 
   /**
    * The WhatsApp message: the bill itself (each piece, its size and price, the
