@@ -160,6 +160,14 @@
     setFont(700, 3.0, 'expanded');
     spaced('RANGOLI', w / 2, mm(4.4), 0.45, 'center');
 
+    // The supplier's code (M, MF…) small in the top left corner, for the shop.
+    const supplier = String(label.supplier || '').trim().toUpperCase().slice(0, 4);
+    if (supplier) {
+      setFont(700, 2.4);
+      ctx.textAlign = 'left';
+      ctx.fillText(supplier, mm(2.5), mm(4.2));
+    }
+
     // Phone on the left, Instagram on the right, each after a small icon.
     setFont(500, 2.25);
     const icon = mm(2.15);
@@ -261,6 +269,14 @@
     ctx.font = font(700, L.code[1], 'Menlo, Consolas, "Courier New", monospace');
     ctx.textAlign = 'center';
     ctx.fillText(label.code, w / 2, mm(L.code[0]));
+
+    // The supplier's code at the left of the line under the bars.
+    const supplier = String(label.supplier || '').trim().toUpperCase().slice(0, 4);
+    if (supplier) {
+      ctx.font = font(700, L.code[1]);
+      ctx.textAlign = 'left';
+      ctx.fillText(supplier, mm(L.side), mm(L.code[0]));
+    }
 
     const priceText = inr(label.price_paise);
     ctx.font = font(700, L.price[2]);

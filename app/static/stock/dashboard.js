@@ -662,17 +662,23 @@
   async function showSuppliers() {
     view.innerHTML = '<p class="boot">Loading…</p>';
     try {
-      const { suppliers } = await api('/team/api/reports/suppliers');
+      const { suppliers, codes } = await api('/team/api/reports/suppliers');
       if (current !== 'suppliers') return;
       const body = suppliers.length ? `<div class="table-wrap panel flush"><table>
         <thead><tr><th scope="col">Supplier</th><th scope="col" class="r">Bills</th><th scope="col" class="r">Bought</th><th scope="col" class="r">Paid</th><th scope="col" class="r">Sent back</th><th scope="col" class="r">Sold</th><th scope="col">Sold so far</th><th scope="col" class="r">In stock</th><th scope="col" class="r">Missing</th><th scope="col" class="r">Sales</th><th scope="col" class="r">Margin</th></tr></thead>
-        <tbody>${suppliers.map((s) => `<tr><td><button type="button" class="linkbtn" data-act="supplierPieces" data-name="${esc(s.name)}" aria-label="${esc(s.name)}'s pieces">${esc(s.name)}</button></td><td class="r">${num(s.bills)}</td><td class="r">${num(s.bought)}</td><td class="r">${inr(s.bought_cost_paise)}</td>
+        <tbody>${suppliers.map((s) => `<tr><td><button type="button" class="linkbtn" data-act="supplierPieces" data-name="${esc(s.name)}" aria-label="${esc(s.name)}'s pieces">${esc(s.name)}</button>${s.code ? ` <span class="muted small">${esc(s.code)}</span>` : ''}</td><td class="r">${num(s.bills)}</td><td class="r">${num(s.bought)}</td><td class="r">${inr(s.bought_cost_paise)}</td>
           <td class="r">${s.returned ? `${num(s.returned)} <span class="muted small">${inr(s.returned_cost_paise)}</span>` : '—'}</td>
           <td class="r">${num(s.sold)}</td><td>${bar(s.sold_pct)}</td><td class="r">${num(s.in_stock)}</td><td class="r">${s.missing ? num(s.missing) : '—'}</td>
           <td class="r">${inr(s.sales_paise)}</td><td class="r">${s.margin_pct === null ? '—' : `${inr(s.margin_paise)} <span class="muted small">${Math.round(s.margin_pct)}%</span>`}</td></tr>`).join('')}</tbody></table></div>
         ${note('Every bill added in the app. Sent back is the pieces returned to the supplier and what they cost. Margin is what the sold pieces brought in, less what they cost. Click a supplier to see their pieces.')}`
         : note('No supplier bills yet. They appear here once stock is added from a bill on the phone.');
-      view.innerHTML = `<div class="dash-title"><h1>Suppliers</h1><span class="small muted">${count(suppliers.length, 'supplier')}</span></div>${body}`;
+      const codeRows = (codes || []).map((c) => `<form class="code-row" data-form="supCode" data-id="${c.id}">
+          <label for="sup-code-${c.id}">${esc(c.name)}</label>
+          <input id="sup-code-${c.id}" class="code-input" type="text" name="code" value="${esc(c.code)}" maxlength="4" autocomplete="off" spellcheck="false" placeholder="—">
+          <button class="btn btn-small" type="submit">Save</button></form>`).join('');
+      const codePanel = codeRows ? panel('sup-codes', 'Codes on the tags', `${note("Each tag shows its supplier's code in the top corner. Change one here: tags printed from now on carry the new code.")}
+        <div class="code-grid">${codeRows}</div><p id="sup-code-msg" class="msg small" role="status"></p>`) : '';
+      view.innerHTML = `<div class="dash-title"><h1>Suppliers</h1><span class="small muted">${count(suppliers.length, 'supplier')}</span></div>${body}${codePanel}`;
     } catch (err) {
       if (current === 'suppliers') view.innerHTML = problem(err.message, 'reloadView');
     }
@@ -878,6 +884,19 @@
     }
   }
 
+  async function saveSupplierCode(form) {
+    const button = form.querySelector('button[type="submit"]');
+    button.disabled = true;
+    try {
+      const { supplier } = await api(`/team/api/suppliers/${form.dataset.id}/code`, { code: form.elements.code.value });
+      form.elements.code.value = supplier.code;
+      flash('sup-code-msg', `${supplier.name}: tags now say ${supplier.code}.`);
+    } catch (err) {
+      flash('sup-code-msg', err.message, true);
+    }
+    button.disabled = false;
+  }
+
   async function saveShop(form) {
     const button = form.querySelector('button[type="submit"]');
     button.disabled = true;
@@ -971,6 +990,7 @@
     else if (form.dataset.form === 'words') postPiece({ description: form.description.value }, form, 'pc-words-msg');
     else if (form.dataset.form === 'sale') saveSale(form);
     else if (form.dataset.form === 'shop') saveShop(form);
+    else if (form.dataset.form === 'supCode') saveSupplierCode(form);
   });
 
   // A whole row is clickable; the code button inside it is what the keyboard reaches.

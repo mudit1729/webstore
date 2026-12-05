@@ -266,9 +266,10 @@ def _location(location_id, allow_closed_exhibition: bool = False) -> StockLocati
 
 
 # ── pieces for the phone ───────────────────────────────────────────────
-def piece_dict(piece: Piece) -> dict:
+def piece_dict(piece: Piece, codes: dict[int, str]) -> dict:
     """A piece as the phone keeps it. No cost: workers' phones get this list,
-    and cost and margin are for the owner (Master view and dashboard)."""
+    and cost and margin are for the owner (Master view and dashboard).
+    `codes` is each bill's supplier code (bill_codes()), for the tag."""
     return {
         "c": piece.code,
         "d": piece.product.dress_id,
@@ -278,7 +279,15 @@ def piece_dict(piece: Piece) -> dict:
         "st": piece.status,
         "l": piece.location_id,
         "tag": piece.tag_printed_at is not None,
+        "sc": codes.get(piece.bill_id, ""),
     }
+
+
+def bill_codes() -> dict[int, str]:
+    """Each supplier bill's supplier code, for the pieces' tags."""
+    return dict(
+        db.session.query(SupplierBill.id, Supplier.code).join(Supplier, Supplier.id == SupplierBill.supplier_id).all()
+    )
 
 
 def supplier_names(limit: int = 30) -> list[str]:
@@ -305,6 +314,7 @@ def sync_payload(since: str | None) -> dict:
     from app.services.stock_edits import removed_since
 
     now = utcnow()
+    codes = bill_codes()
     query = Piece.query.options(db.joinedload(Piece.product))
     full = True
     removed: list[str] = []
@@ -319,7 +329,7 @@ def sync_payload(since: str | None) -> dict:
     return {
         "now": now.isoformat(),
         "full": full,
-        "pieces": [piece_dict(p) for p in query.order_by(Piece.id).all()],
+        "pieces": [piece_dict(p, codes) for p in query.order_by(Piece.id).all()],
         "removed": removed,
         "locations": list_locations(),
         "exhibitions": [
@@ -451,12 +461,78 @@ def _supplier(name: str, gstin: str = "") -> Supplier:
     gstin = _supplier_gstin(gstin)
     supplier = find_supplier(name, gstin)
     if not supplier:
-        supplier = Supplier(name=name, gstin=gstin)
+        supplier = Supplier(name=name, gstin=gstin, code=suggest_code(name, _codes_taken()))
         db.session.add(supplier)
         db.session.flush()
     elif gstin and not supplier.gstin and not Supplier.query.filter(func.upper(Supplier.gstin) == gstin).first():
         supplier.gstin = gstin  # the first bill read with a GSTIN fills it in
     return supplier
+
+
+# ── supplier codes on the tags ─────────────────────────────────────────
+CODE_LETTERS = 4
+_CODE = re.compile(r"^[A-Z0-9]{1,4}$")
+
+
+def _code_words(name: str) -> list[str]:
+    """The words of a supplier's name that make its code: no "M/S", no
+    brackets, no "Pvt. Ltd."; "K.C." is two words."""
+    text = re.sub(r"\(.*?\)", " ", (name or "").upper())
+    text = re.sub(r"^\s*(M\s*/\s*S|MESSRS)\.?\s+", "", text)
+    words = (re.sub(r"[^A-Z0-9]", "", w) for w in re.split(r"[\s.]+", text))
+    return [w for w in words if w and w.lower() not in _NAME_FILLER]
+
+
+def suggest_code(name: str, taken: set[str]) -> str:
+    """A new supplier's tag code: the first letter of each word, at most 4
+    (Mangalam → M, Manya Fashions → MF). If another supplier has it, more
+    of the first word (Sneha Creation → SNC when Shree Creation is SC),
+    then a number."""
+    words = _code_words(name) or ["S"]
+    first, rest = words[0], "".join(w[0] for w in words[1:])
+    for n in range(1, len(first) + 1):
+        code = (first[:n] + rest)[:CODE_LETTERS]
+        if code not in taken:
+            return code
+    number = 2
+    while True:
+        code = (first[0] + rest)[: CODE_LETTERS - len(str(number))] + str(number)
+        if code not in taken:
+            return code
+        number += 1
+
+
+def _codes_taken() -> set[str]:
+    return {code for (code,) in db.session.query(Supplier.code) if code}
+
+
+def supplier_codes() -> list[dict]:
+    """Every supplier and the code on their tags, A-Z (Master → Suppliers)."""
+    return [
+        {"id": s.id, "name": s.name, "code": s.code}
+        for s in Supplier.query.order_by(func.lower(Supplier.name), Supplier.id)
+    ]
+
+
+def set_supplier_code(supplier_id: int, code) -> dict:
+    """The owner changes the code on a supplier's tags. The phones get it with
+    the supplier's pieces at their next update, so tags printed after that
+    carry the new code."""
+    supplier = db.session.get(Supplier, supplier_id)
+    if supplier is None:
+        raise StockError("That supplier no longer exists.")
+    code = re.sub(r"\s+", "", str(code or "")).upper()
+    if not _CODE.match(code):
+        raise StockError("A code is 1 to 4 letters or numbers, like M or MF.")
+    if code != supplier.code:
+        other = Supplier.query.filter(Supplier.code == code, Supplier.id != supplier.id).first()
+        if other:
+            raise StockError(f"{other.name} already has {code}. Pick another code.")
+        supplier.code = code
+        bills = db.select(SupplierBill.id).where(SupplierBill.supplier_id == supplier.id)
+        Piece.query.filter(Piece.bill_id.in_(bills)).update({Piece.updated_at: utcnow()}, synchronize_session=False)
+        db.session.commit()
+    return {"supplier": {"id": supplier.id, "name": supplier.name, "code": supplier.code}, "suppliers": supplier_codes()}
 
 
 def _next_dress_id() -> str:

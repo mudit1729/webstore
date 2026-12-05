@@ -560,3 +560,11 @@ details.card[open] > summary { margin-bottom: 8px; }
 .thumb { display: block; width: 40px; height: 50px; flex: none; object-fit: cover; border-radius: 6px; background: var(--tray); border: 1px solid var(--line-soft); }
 .dash td.thumb-cell { width: 1%; padding-block: 5px; }
 .dash .thumb { width: 36px; height: 45px; }
+
+/* Master → Suppliers: the code on each supplier's tags */
+.code-row { align-items: center; gap: 10px; }
+.code-row input.code-input { flex: 0 0 5em; width: 5em; min-height: 40px; padding: 6px 8px; text-align: center; text-transform: uppercase; font-weight: 700; letter-spacing: 0.04em; }
+.code-row .btn { flex: none; }
+.code-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px 24px; margin-top: 8px; }
+.code-grid .code-row { display: flex; }
+.code-grid label { flex: 1 1 auto; min-width: 0; }

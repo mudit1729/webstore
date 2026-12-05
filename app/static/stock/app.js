@@ -54,8 +54,8 @@
     return inr(paise);
   };
   // The markup buttons under a selling price: the cost as typed plus 50%,
-  // 100% or 200%, rounded up to ₹100.
-  const MARKUPS = [50, 100, 200];
+  // 100% or 150%, rounded up to ₹100.
+  const MARKUPS = [50, 100, 150];
   const markupPrice = (costPaise, pct) => Math.ceil((costPaise * (100 + pct)) / 1000000) * 10000;
   const count = (n, one, many) => `${(n || 0).toLocaleString('en-IN')} ${n === 1 ? one : (many || one + 's')}`;
   const newRef = () => {
@@ -156,7 +156,7 @@
   const openShows = () => S.exhibitions.filter((e) => e.status === 'OPEN');
   const showByLocation = (id) => S.exhibitions.find((e) => e.location_id === id);
   const pieceLine = (p) => [p.t, p.s ? `size ${p.s}` : ''].filter(Boolean).join(' · ');
-  const labelFor = (p) => ({ code: p.c, title: p.t, size: p.s, price_paise: p.p });
+  const labelFor = (p) => ({ code: p.c, title: p.t, size: p.s, price_paise: p.p, supplier: p.sc || '' });
   const labelSize = () => {
     const L = (RP.labels || {})[RP.settings.label] || { w: 40, h: 30 };
     return `${L.w} × ${L.h} mm`;
@@ -384,6 +384,8 @@
   }
 
   async function pull(full) {
+    // Pieces kept from before tags carried the supplier's code: fetch them all once.
+    if (!full && Object.values(S.pieces).some((p) => !('sc' in p))) full = true;
     const query = !full && S.since ? '?since=' + encodeURIComponent(S.since) : '';
     const data = await api('/team/api/sync' + query);
     if (data.full) S.pieces = {};
@@ -827,6 +829,17 @@
     }).join('');
   }
 
+  // GST on the supplier's bill, as read from the photo or picked here.
+  // Saved with each piece; left unpicked, the server takes 5% for a cost up
+  // to ₹2,500 and 18% above.
+  const GST_RATES = [5, 18];
+  function gstButtons(line, n) {
+    const rate = line.gst_rate === undefined || line.gst_rate === null ? '' : String(line.gst_rate);
+    const other = rate && !GST_RATES.includes(Number(rate)) ? `<span class="small muted">The bill says ${esc(rate)}%</span>` : '';
+    return `<div class="stack tight"><span class="field-label" id="gst-label-${n}">GST on the bill</span>
+        <div class="segmented" role="group" aria-labelledby="gst-label-${n}">${GST_RATES.map((r) => `<button type="button" data-act="gst" data-line="${n}" data-rate="${r}" aria-pressed="${rate !== '' && Number(rate) === r}">${r}%</button>`).join('')}</div>${other}</div>`;
+  }
+
   function sizeLabel(f) {
     if (!f.sized) return `<span class="muted">Pick the size of each piece: it prints on the tag</span>`;
     return f.sized === f.quantity ? `${f.sized} of ${f.quantity} pieces` : `<span class="error">${f.sized} of ${f.quantity} pieces</span>`;
@@ -899,6 +912,7 @@
           <label class="field"><span>Pieces</span><input type="number" inputmode="numeric" min="1" max="200" value="${esc(line.quantity)}" data-bind="bill.lines.${n}.quantity" data-type="int"></label>
           <label class="field"><span>Cost each (₹)</span><input type="number" inputmode="decimal" min="0" step="0.01" value="${esc(line.cost_inr)}" data-bind="bill.lines.${n}.cost_inr"></label>
         </div>
+        ${gstButtons(line, n)}
         <label class="field"><span>Name on the tag</span><input type="text" value="${esc(line.title)}" maxlength="60" placeholder="e.g. Salwar suit" data-bind="bill.lines.${n}.title"></label>
         <label class="field"><span>Selling price (₹)</span><input class="price-input" type="number" inputmode="numeric" min="1" value="${esc(line.price_inr)}" data-bind="bill.lines.${n}.price_inr"></label>
         <div class="segmented markups" id="markups-${n}" role="group" aria-label="Markup on the cost">${markupButtons(f, n)}</div>
@@ -2444,10 +2458,42 @@
   async function loadSuppliers() {
     try {
       const d = await api('/team/api/reports/suppliers');
-      S.sup = { data: d.suppliers, error: '' };
+      S.sup = { data: d.suppliers, codes: d.codes || [], error: '' };
     } catch (e) {
       if (e.status !== 403) S.sup.error = e.message;
     }
+    if (route() === 'suppliers' && !busyTyping()) render();
+  }
+
+  // The code on each supplier's tags (M, MF…), which the owner can change.
+  function supplierCodes(codes) {
+    if (!codes || !codes.length) return '';
+    return `<section class="stack" aria-labelledby="sup-codes">
+        <h2 class="mid" id="sup-codes">Codes on the tags</h2>
+        <p class="small muted">Each tag shows its supplier's code in the top corner. Change one here: tags printed from now on carry the new code.</p>
+        <div class="list">${codes.map((c) => `<form class="item code-row" data-form="supCode" data-id="${c.id}">
+          <label class="what" for="sup-code-${c.id}"><strong>${esc(c.name)}</strong></label>
+          <input id="sup-code-${c.id}" class="code-input" type="text" name="code" value="${esc(c.code)}" maxlength="4" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="—">
+          <button class="btn btn-small" type="submit">Save</button></form>`).join('')}</div>
+      </section>`;
+  }
+
+  async function saveSupplierCode(form) {
+    const input = form.querySelector('input[name="code"]');
+    const button = form.querySelector('button[type="submit"]');
+    if (!S.online) { toast('This needs a connection.', true); return; }
+    button.disabled = true;
+    try {
+      const d = await api(`/team/api/suppliers/${form.dataset.id}/code`, { method: 'POST', json: { code: input.value } });
+      S.sup.codes = d.suppliers;
+      (S.sup.data || []).forEach((row) => { if (row.name === d.supplier.name) row.code = d.supplier.code; });
+      if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+      toast(`${d.supplier.name}: tags now say ${d.supplier.code}.`);
+      syncNow({ home: false }); // this phone's pieces get the new code
+    } catch (e) {
+      toast(e.message, true);
+    }
+    button.disabled = false;
     if (route() === 'suppliers' && !busyTyping()) render();
   }
 
@@ -2457,13 +2503,13 @@
     if (!data) body = error ? alertBox('bad', 'Could not load the suppliers', error) : '<p class="muted small">Loading…</p>';
     else if (!data.length) body = '<p class="muted">No supplier bills yet. They appear here once stock comes in from a bill in Purchase.</p>';
     else {
-      body = `<div class="list">${data.map((s) => `<button type="button" class="item item-btn" data-act="invSearch" data-q="${esc(s.name)}"><span class="what"><strong>${esc(s.name)}</strong>
+      body = `<div class="list">${data.map((s) => `<button type="button" class="item item-btn" data-act="invSearch" data-q="${esc(s.name)}"><span class="what"><strong>${esc(s.name)}${s.code ? ` · ${esc(s.code)}` : ''}</strong>
           <span class="small muted">${esc(`${count(s.bills, 'bill')} · paid ${inr(s.bought_cost_paise)}${s.returned ? ` · sent back ${inr(s.returned_cost_paise)}` : ''}`)}</span>
           <span class="small">${esc(`${s.sold} of ${s.bought} sold (${s.sold_pct}%) · ${s.in_stock} in stock${s.missing ? ` · ${s.missing} missing` : ''}${s.returned ? ` · ${s.returned} returned` : ''}`)}</span></span>
         <span class="num-col"><span class="price">${inr(s.sales_paise)}</span><span class="small muted">${s.margin_pct === null ? 'no sales yet' : `margin ${Math.round(s.margin_pct)}%`}</span></span>${ICON.chevron}</button>`).join('')}</div>
         <p class="small muted">The amount is what their pieces sold for. Margin is that, less what the pieces cost. Sent back is what the pieces returned to them cost. Open a supplier to see their pieces.</p>`;
     }
-    return `<section class="screen">${topBar('Suppliers', { back: 'master', sub: data ? esc(count(data.length, 'supplier')) : '' })}${body}</section>`;
+    return `<section class="screen">${topBar('Suppliers', { back: 'master', sub: data ? esc(count(data.length, 'supplier')) : '' })}${body}${data ? supplierCodes(S.sup.codes) : ''}</section>`;
   };
 
   async function loadCustomers() {
@@ -3142,6 +3188,11 @@
       const pct = parseInt(d.pct, 10);
       if (f.cost && MARKUPS.includes(pct)) { line.price_inr = String(markupPrice(f.cost, pct) / 100); save('bill'); render(); }
     },
+    gst: (d) => {
+      const line = S.bill && S.bill.lines[parseInt(d.line, 10)];
+      const rate = parseInt(d.rate, 10);
+      if (line && GST_RATES.includes(rate)) { line.gst_rate = rate; save('bill'); render(); }
+    },
     size: (d) => {
       const line = S.bill.lines[parseInt(d.line, 10)];
       line.sizes = line.sizes || {};
@@ -3318,6 +3369,7 @@
     costs: (form) => { saveCostsHere(form); },
     saleFix: (form) => { saveBill(form); },
     piece: (form) => { savePiece(form); },
+    supCode: (form) => { saveSupplierCode(form); },
     unlock: async (form) => {
       const input = form.querySelector('input[name="password"]');
       const button = form.querySelector('button[type="submit"]');

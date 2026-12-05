@@ -415,13 +415,14 @@ def supplier_table() -> list[dict]:
         db.session.query(
             Supplier.id,
             Supplier.name,
+            Supplier.code,
             func.count(func.distinct(SupplierBill.id)),
             func.count(Piece.id),
             func.coalesce(func.sum(Piece.cost_paise), 0),
         )
         .join(SupplierBill, SupplierBill.supplier_id == Supplier.id)
         .join(Piece, Piece.bill_id == SupplierBill.id)
-        .group_by(Supplier.id, Supplier.name)
+        .group_by(Supplier.id, Supplier.name, Supplier.code)
         .all()
     )
     status = defaultdict(lambda: defaultdict(int))
@@ -453,11 +454,12 @@ def supplier_table() -> list[dict]:
         )
     }
     rows = []
-    for supplier_id, name, bills, pieces, cost in bought:
+    for supplier_id, name, code, bills, pieces, cost in bought:
         price, sold_cost = sold.get(supplier_id, (0, 0))
         counts = status[supplier_id]
         rows.append({
             "name": name,
+            "code": code,
             "bills": bills,
             "bought": pieces,
             "bought_cost_paise": int(cost),

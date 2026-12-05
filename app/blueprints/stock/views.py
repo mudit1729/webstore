@@ -749,7 +749,13 @@ def api_report_pieces():
 @stock_bp.route("/team/api/reports/suppliers")
 @owner_api
 def api_report_suppliers():
-    return jsonify(suppliers=reports.supplier_table())
+    return jsonify(suppliers=reports.supplier_table(), codes=stock.supplier_codes())
+
+
+@stock_bp.route("/team/api/suppliers/<int:supplier_id>/code", methods=["POST"])
+@owner_api
+def api_supplier_code(supplier_id):
+    return jsonify(stock.set_supplier_code(supplier_id, _json().get("code")))
 
 
 @stock_bp.route("/team/api/reports/exhibitions")

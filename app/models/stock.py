@@ -35,6 +35,9 @@ class Supplier(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     name = db.Column(db.String(120), nullable=False, unique=True)
     gstin = db.Column(db.String(20), nullable=False, default="")
+    # The short code printed on this supplier's tags (Mangalam is M, Manya
+    # Fashions MF). Given when the supplier is added; the owner can change it.
+    code = db.Column(db.String(4), nullable=False, default="", server_default="")
     # Newest bill from before the app, taken from the shop's purchase sheet.
     # Orders the Purchase picker until bills saved in the app take over.
     last_bill_date = db.Column(db.Date, nullable=True)
