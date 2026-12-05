@@ -16,6 +16,7 @@ from app.extensions import db
 from app.models.image import Image
 from app.models.product import Product
 from app.models.settings import Settings
+from app.models.sign_in_failure import SignInFailure
 from app.models.stock import AppliedOp, Exhibition, Piece, StockLocation
 from app.services import image_service
 from app.services import stock_service as stock
@@ -44,15 +45,14 @@ def app(tmp_path_factory):
 
 
 @pytest.fixture
-def fresh_limits(monkeypatch):
+def fresh_limits(app, monkeypatch):
     """No wrong tries left over from other tests, and no one-second waits."""
     monkeypatch.setattr(views.time, "sleep", lambda seconds: None)
 
     def clear():
-        with views._failures_lock:
-            views._failures.clear()
-            for scope in views._total_failures:
-                views._total_failures[scope] = []
+        with app.app_context():
+            SignInFailure.query.delete()
+            db.session.commit()
 
     clear()
     yield
@@ -121,7 +121,8 @@ def test_the_unlock_page_says_why_master_is_shut(app, monkeypatch, fresh_limits,
     assert page.status_code == 200 and f'<p class="error" role="alert">{message}</p>' in page.text
     assert '<button class="btn btn-primary btn-block" type="submit" disabled>' in page.text
     assert page.headers["X-Frame-Options"] == "DENY" and page.headers["Cache-Control"] == "no-store"
-    assert not any(views._failures.values()) and views._total_failures["owner"] == []  # opening it is not a wrong try
+    with app.app_context():
+        assert SignInFailure.query.count() == 0  # opening it is not a wrong try
 
 
 def test_five_wrong_owner_passwords_shut_master_for_that_address(app, fresh_limits):

@@ -24,7 +24,7 @@
   const BASE = '/' + APP;
 
   const RP = window.RangoliPrinter || { supported: false, state: { status: 'idle' }, settings: { dpi: 203 }, onChange: () => {} };
-  const FACE = window.RangoliFaceID || { supported: () => false };
+  const FACE = window.RangoliFaceID || { supported: () => false, knownHere: () => false };
 
   // ── storage ─────────────────────────────────────────────────────────
   const PREFIX = 'rs1:';
@@ -1789,13 +1789,16 @@
       body = alertBox('bad', 'The owner password is the same as the shop password', 'Workers could open Master with it. Change STOCK_OWNER_PASSWORD on the server to a different password.');
     } else {
       const face = !!(S.owner && S.owner.faceid) && FACE.supported();
+      // Face ID leads only on a phone that knows it has it; on the shop's
+      // other phones the password stays the main way in.
+      const faceFirst = face && FACE.knownHere();
       if (face && S.online) primeFaceId();
       body = `<form class="card stack" data-form="unlock">
-        ${face ? `<button class="btn btn-primary btn-block btn-big" type="button" data-act="faceUnlock"${S.online ? '' : ' disabled'}>${ICON.face}Unlock with Face ID</button>
+        ${face ? `<button class="btn${faceFirst ? ' btn-primary' : ''} btn-block btn-big" type="button" data-act="faceUnlock"${S.online ? '' : ' disabled'}>${ICON.face}Unlock with Face ID</button>
           <p class="small muted center">or type the owner password</p>` : ''}
         <label class="field"><span>Owner password</span><input type="password" name="password" autocomplete="current-password" required></label>
         ${S.ui.ownerError ? `<p class="error" role="alert">${esc(S.ui.ownerError)}</p>` : ''}
-        <button class="btn${face ? '' : ' btn-primary'} btn-block btn-big" type="submit"${S.online ? '' : ' disabled'}>Unlock Master</button>
+        <button class="btn${faceFirst ? '' : ' btn-primary'} btn-block btn-big" type="submit"${S.online ? '' : ' disabled'}>Unlock Master</button>
         ${S.online ? '' : '<p class="small muted">Unlocking needs a connection.</p>'}
       </form>`;
     }
@@ -2827,7 +2830,7 @@
   // remembers which one is its own.
   function faceIdSection() {
     const K = S.keys;
-    const mine = String(store.get('faceidMine', ''));
+    const mine = String(store.get('faceidMine', '')); // a passkey's id, or 'synced' (faceid.js)
     const day = (iso) => fmtDay(iso, { day: 'numeric', month: 'short', year: 'numeric' });
     let list = '<p class="small muted">Loading…</p>';
     if (K.error) list = `<p class="error" role="alert">${esc(K.error)}</p>`;
@@ -2838,11 +2841,13 @@
         <span class="small muted">Set up ${esc(day(k.created_at))} · ${k.last_used_at ? `last used ${esc(day(k.last_used_at))}` : 'not used yet'}</span></span>
         <button class="btn btn-small btn-quiet" data-act="faceRemove" data-id="${k.id}">Remove</button></div>`).join('')}</div>`;
     }
-    const here = K.list && K.list.some((k) => String(k.id) === mine);
+    // 'synced': this phone has one of them (from iCloud Keychain, say), not knowing which.
+    const synced = mine === 'synced' && K.list && K.list.length > 0;
+    const here = synced || (K.list && K.list.some((k) => String(k.id) === mine));
     // Setting up: the owner password again (step 'password'), then a tap that
     // opens Face ID (step 'ready').
     const cancel = '<button class="btn btn-quiet" type="button" data-act="faceCancel">Cancel</button>';
-    let setup = '';
+    let setup = synced ? '<p class="small muted">This phone has Face ID for Master already, through iCloud Keychain.</p>' : '';
     if (FACE.supported() && K.list && !here) {
       if (K.step === 'password') {
         setup = `<form class="card stack" data-form="faceStart">
@@ -3164,7 +3169,13 @@
         render();
         loadMasterData(route());
       } catch (e) {
-        if (FACE.cancelled(e)) { render(); return; } // closed the Face ID sheet: the password box is there
+        if (FACE.cancelled(e)) {
+          // Closed the Face ID sheet, or a phone with no Face ID for Master:
+          // where that could be the reason, say so.
+          S.ui.ownerError = FACE.knownHere() ? '' : "Face ID was closed, or isn't set up on this phone. Use the owner password.";
+          render();
+          return;
+        }
         S.ui.ownerError = e instanceof ApiError ? e.message : "Face ID didn't work. Use the owner password.";
         render();
         // Face ID may have been removed or turned off meanwhile: ask again whether to offer it.
@@ -3190,7 +3201,12 @@
       } catch (e) {
         // Closed the Face ID sheet: the button is still there to try again.
         if (FACE.cancelled(e)) { el.disabled = false; return; }
-        toast(FACE.already(e) ? 'Face ID is already set up on this phone.' : e instanceof ApiError ? e.message : 'Face ID could not be set up on this phone.', true);
+        if (FACE.already(e)) {
+          store.set('faceidMine', 'synced'); // it has one of them, not saying which
+          toast('Face ID is already set up on this phone.');
+        } else {
+          toast(e instanceof ApiError ? e.message : 'Face ID could not be set up on this phone.', true);
+        }
       }
       faceStep('');
     },
@@ -3200,7 +3216,8 @@
         const res = await api(`/team/api/owner/passkeys/${encodeURIComponent(d.id)}`, { method: 'DELETE' });
         S.keys.list = res.passkeys;
         S.keys.error = '';
-        if (String(store.get('faceidMine', '')) === d.id) store.drop('faceidMine');
+        // 'synced' may have been the one removed: forget it, and a setup will find out again.
+        if ([d.id, 'synced'].includes(String(store.get('faceidMine', '')))) store.drop('faceidMine');
         S.owner.faceid = res.passkeys.length > 0;
         save('owner');
         toast('Face ID removed.');

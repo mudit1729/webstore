@@ -869,8 +869,9 @@
   // Face ID or Touch ID: the phones and laptops where it opens Master. The
   // browser remembers which one is its own (the same note as the phone's Master).
   const FACE = window.RangoliFaceID || { supported: () => false };
-  const MINE = 'rs1:faceidMine';
+  const MINE = 'rs1:faceidMine'; // a passkey's id, or 'synced' (faceid.js)
   let faceKeys = [];
+  let faceError = ''; // the list didn't load: the rest of Settings still works
   // Setting up: the owner password again ('password'), then a click that opens
   // Touch ID ('ready', with the server's options from faceid.js).
   let faceStep = '';
@@ -894,12 +895,16 @@
   }
 
   function faceIdPanel() {
+    if (faceError) return problem(faceError, 'reloadView');
     const me = mineId();
     const rows = faceKeys.map((k) => `<div class="spread"><span class="what"><strong>${esc(k.name)}${String(k.id) === me ? ' · this laptop' : ''}</strong>
       <span class="small muted">Set up ${esc(istDay(k.created_at))} · ${k.last_used_at ? 'last used ' + esc(istDay(k.last_used_at)) : 'not used yet'}</span></span>
       <button class="btn btn-small btn-quiet" data-act="faceRemove" data-id="${k.id}">Remove</button></div>`).join('');
-    const here = faceKeys.some((k) => String(k.id) === me);
+    // 'synced': this laptop has one of them (from iCloud Keychain, say), not knowing which.
+    const synced = me === 'synced' && faceKeys.length > 0;
+    const here = synced || faceKeys.some((k) => String(k.id) === me);
     return `${rows ? `<div class="rows">${rows}</div>` : note('Not set up on any phone or laptop yet.')}
+      ${synced ? note('This laptop has Face ID or Touch ID for Master already, through iCloud Keychain.') : ''}
       ${FACE.supported() && !here ? faceSetupBox() : ''}
       <p id="faceid-msg" class="msg small" role="status"></p>
       ${note('Face ID only opens Master. Changing the owner password turns Face ID off everywhere.')}`;
@@ -939,7 +944,10 @@
       setFaceStep('', 'Set up. Next time, unlock Master with Face ID or Touch ID.');
     } catch (err) {
       if (FACE.cancelled(err)) button.disabled = false; // closed the sheet: click again to retry
-      else if (FACE.already(err)) setFaceStep('', 'This laptop has it already, perhaps through iCloud Keychain.');
+      else if (FACE.already(err)) {
+        try { localStorage.setItem(MINE, JSON.stringify('synced')); } catch (e) { /* private mode */ }
+        setFaceStep('', 'This laptop has it already, perhaps through iCloud Keychain.');
+      }
       else setFaceStep('', err instanceof DOMException ? 'Face ID or Touch ID could not be set up on this laptop.' : err.message, true);
     }
   }
@@ -947,7 +955,8 @@
   async function removeFaceId(id) {
     try {
       faceKeys = (await api(`/team/api/owner/passkeys/${encodeURIComponent(id)}`, null, false, 'DELETE')).passkeys;
-      if (mineId() === id) { try { localStorage.removeItem(MINE); } catch (e) { /* private mode */ } }
+      // 'synced' may have been the one removed: forget it, and a setup will find out again.
+      if ([id, 'synced'].includes(mineId())) { try { localStorage.removeItem(MINE); } catch (e) { /* private mode */ } }
       paintFaceIds('Removed.');
     } catch (err) {
       paintFaceIds(err.message, true);
@@ -957,8 +966,12 @@
   async function showSettings() {
     view.innerHTML = '<p class="boot">Loading…</p>';
     try {
-      const [shop, keys] = await Promise.all([api('/team/api/shop'), api('/team/api/owner/passkeys')]);
+      // A Face ID list that won't load shows its own problem, not instead of Settings.
+      const [shop, keys] = await Promise.all([
+        api('/team/api/shop'), api('/team/api/owner/passkeys').catch((err) => ({ passkeys: [], error: err.message })),
+      ]);
       faceKeys = keys.passkeys;
+      faceError = keys.error || '';
       faceStep = '';
       faceReady = null;
       if (current !== 'settings') return;

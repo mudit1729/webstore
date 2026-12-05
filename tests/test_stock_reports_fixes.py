@@ -47,8 +47,13 @@ def _september(flask_app):
     })
     pieces = {p.code: p for p in Piece.query.all()}
     a, b, c = (pieces[code] for code in saved["products"][0]["codes"])
+    from app.models.stock import StockMove
+
     for piece in (a, b, c):
         piece.received_at = _at(6, 10)
+        # The bill wrote its RECEIVED moves at today's time; back-date them too,
+        # or on some days one lands inside a test's missing period and ends it.
+        StockMove.query.filter_by(piece_id=piece.id, reason="RECEIVED").update({"at": _at(6, 10)})
     for piece in (a, b):
         stock._move(piece, piece.location_id, "MISSING", None, _at(10, 5))
     stock._move(a, a.location_id, "FOUND", None, _at(11, 10))

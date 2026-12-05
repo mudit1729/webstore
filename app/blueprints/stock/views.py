@@ -14,7 +14,6 @@ import hmac
 import io
 import os
 import secrets
-import threading
 import time
 from functools import wraps
 
@@ -39,6 +38,7 @@ from app.extensions import db
 from app.models.image import Image as ProductImage
 from app.models.product import Product
 from app.models.settings import Settings
+from app.models.sign_in_failure import SignInFailure
 from app.models.stock import Exhibition, Sale, SupplierBill
 from app.services import owner_passkeys as passkeys
 from app.services import stock_edits as edits
@@ -65,11 +65,6 @@ LOCK_TOTAL_AFTER = 30  # wrong tries from anyone, whatever address they claim
 OWNER_IDLE_SECONDS = 10 * 60
 GRANT_SECONDS = 7 * 24 * 3600  # how long an owner's queued offline change stays valid
 
-_failures: dict[str, list[float]] = {}
-_failures_lock = threading.Lock()
-# Wrong tries per sign-in ("shop" or "owner"), kept apart from _failures so
-# clearing that dict can't reset them. The client address can be forged.
-_total_failures: dict[str, list[float]] = {"shop": [], "owner": []}
 _asset_version: str | None = None
 
 
@@ -88,23 +83,38 @@ def signed_in() -> bool:
     return bool(password) and hmac.compare_digest(str(session.get("stock_auth", "")), _fingerprint(password))
 
 
+def _keep_signed_in() -> None:
+    """The sign-in lasts PERMANENT_SESSION_LIFETIME from the last day it was
+    used. Answers only send the cookie back when the session changed (see
+    SESSION_REFRESH_EACH_REQUEST in config.py), so it changes once a day."""
+    today = int(time.time() // 86400)
+    if session.get("stock_day") != today:
+        session["stock_day"] = today
+
+
+# Wrong tries wait in the database, so every server process counts the same
+# ones. `ip` is "owner:<address>" for Master's lock, else the shop sign-in's
+# address. Each sign-in also has a total over every address, since the
+# address can be forged.
+def _scope(ip: str) -> str:
+    return "owner" if ip.startswith("owner:") else "shop"
+
+
+def _who(ip: str) -> str:
+    return hashlib.sha256(ip.encode()).hexdigest()  # not the address itself
+
+
 def _locked(ip: str) -> bool:
-    now = time.monotonic()
-    with _failures_lock:
-        recent = [t for t in _failures.get(ip, []) if now - t < LOCK_SECONDS]
-        _failures[ip] = recent
-        scope = "owner" if ip.startswith("owner:") else "shop"
-        total = [t for t in _total_failures[scope] if now - t < LOCK_SECONDS]
-        _total_failures[scope] = total
-        return len(recent) >= LOCK_AFTER or len(total) >= LOCK_TOTAL_AFTER
+    recent = SignInFailure.query.filter(SignInFailure.at > time.time() - LOCK_SECONDS)
+    return (recent.filter_by(who=_who(ip)).count() >= LOCK_AFTER
+            or recent.filter_by(scope=_scope(ip)).count() >= LOCK_TOTAL_AFTER)
 
 
 def _record_failure(ip: str) -> None:
-    with _failures_lock:
-        _failures.setdefault(ip, []).append(time.monotonic())
-        _total_failures["owner" if ip.startswith("owner:") else "shop"].append(time.monotonic())
-        if len(_failures) > 5000:  # keep memory bounded
-            _failures.clear()
+    now = time.time()
+    SignInFailure.query.filter(SignInFailure.at <= now - LOCK_SECONDS).delete(synchronize_session=False)
+    db.session.add(SignInFailure(scope=_scope(ip), who=_who(ip), at=now))
+    db.session.commit()
 
 
 # ── the owner's lock on Master ─────────────────────────────────────────
@@ -301,6 +311,7 @@ def page_login_required(fn):
             return render_template("stock/off.html"), 404
         if not signed_in():
             return redirect(url_for("stock.login", next=request.path))
+        _keep_signed_in()
         return fn(*args, **kwargs)
 
     return wrapper
@@ -327,6 +338,7 @@ def api(fn):
             return jsonify(error="The stock app is switched off."), 404
         if not signed_in():
             return jsonify(error="signed_out"), 401
+        _keep_signed_in()
         # A custom header can't be sent cross-site without a CORS preflight,
         # which this API never allows, so it stops forged form posts.
         if request.method != "GET" and request.headers.get("X-Stock-App") != "1":
@@ -370,6 +382,7 @@ def login():
             session.clear()
             session.permanent = True
             session["stock_auth"] = _fingerprint(_password())
+            _keep_signed_in()
             return redirect(next_path)
         else:
             _record_failure(ip)

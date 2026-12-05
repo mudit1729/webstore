@@ -58,12 +58,18 @@ at a venue with no signal), for up to 7 days.
 own phone (on a Mac it is Touch ID): it asks for the owner password once more,
 so a Master left open on the shop laptop is not enough, then a tap turns Face ID
 on. The lock screen then offers **Unlock with
-Face ID** above the password box; the password always works too. Face ID only
+Face ID** above the password box: as the main button on a phone or laptop that
+has it, as a plain one elsewhere. The password always works too. Face ID only
 opens Master, its failed checks count as wrong tries like a wrong password, and
 changing `STOCK_OWNER_PASSWORD` turns off every Face ID set up before. It needs
 `APP_URL` set to `https://www.rangoli-boutique.com`: it then works on www and
-the bare domain, not on the Railway address. Set it up only on the owner's own
+the bare domain. Anywhere else (the Railway address) it says so instead of
+starting. Set it up only on the owner's own
 devices: anyone who can unlock that phone or laptop could open Master.
+
+Wrong tries (the shop password, the owner password and Face ID) are counted in
+the database, so both server processes count the same ones: 5 from one address,
+or 30 from anyone, shut that sign-in for 15 minutes.
 
 The website follows the pieces: a design shows **Sold** when its last piece is
 sold, and its sizes are the sizes still in stock.

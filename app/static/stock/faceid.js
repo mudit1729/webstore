@@ -49,12 +49,28 @@
   let unlockReady = null; // { options, at }
   let unlockFetch = null;
 
+  // This browser's note of its own Face ID, in the same storage as app.js's
+  // (key 'rs1:faceidMine', JSON): the passkey's id from setting it up here, or
+  // 'synced' when this device turned out to have one already (through iCloud
+  // Keychain, say) without saying which.
+  const MINE = 'rs1:faceidMine';
+  const mine = () => {
+    try { return String(JSON.parse(localStorage.getItem(MINE)) ?? ''); } catch (e) { return ''; }
+  };
+  const remember = (value) => {
+    try { localStorage.setItem(MINE, JSON.stringify(value)); } catch (e) { /* private mode */ }
+  };
+
   window.RangoliFaceID = {
     supported: () => !!(window.PublicKeyCredential && navigator.credentials && window.isSecureContext),
-    // The person closed the Face ID sheet, or Face ID gave up: nothing to say.
+    // The person closed the Face ID sheet, or Face ID gave up (also what a
+    // device with no passkey for Master says): nothing went wrong on our side.
     cancelled: (err) => !!err && (err.name === 'NotAllowedError' || err.name === 'AbortError'),
     // This device already has the passkey (perhaps through iCloud Keychain).
     already: (err) => !!err && err.name === 'InvalidStateError',
+    // Does this device know it has Face ID for Master? Then Face ID leads on
+    // the lock screens; elsewhere the password does.
+    knownHere: () => !!mine(),
     fresh,
 
     // Fetch the unlock challenge ahead of the tap. Quiet: if it fails, the
@@ -81,7 +97,11 @@
           userVerification: o.userVerification, allowCredentials: withIds(o.allowCredentials),
         },
       });
-      return post('/team/api/owner/faceid', { credential: asJSON(cred) });
+      const answer = await post('/team/api/owner/faceid', { credential: asJSON(cred) });
+      // It opened with this device's own Face ID (not a phone held up to it),
+      // so this device has one even if it was set up elsewhere.
+      if (cred.authenticatorAttachment === 'platform' && !mine()) remember('synced');
+      return answer;
     },
 
     // Setting Face ID up on this device (Master is open), step 1: the owner
@@ -114,14 +134,19 @@
       method: 'POST', credentials: 'same-origin', cache: 'no-store',
       headers: { 'X-Stock-App': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(json),
     });
-    if (res.status === 401) location.href = '/team/login?next=' + encodeURIComponent(box.dataset.next);
+    if (res.status === 401) {
+      location.href = '/team/login?next=' + encodeURIComponent(box.dataset.next);
+      return new Promise(() => {}); // on its way to the sign-in page: nothing more to show
+    }
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'The server did not answer. Try again.');
     return data;
   };
   box.hidden = false;
+  // One main button: Face ID where this laptop knows it has it, else the password.
+  const here = window.RangoliFaceID.knownHere();
   const submit = box.closest('form').querySelector('button[type="submit"]');
-  submit.classList.remove('btn-primary'); // one main button: Face ID
+  (here ? submit : button).classList.remove('btn-primary');
   window.RangoliFaceID.prepareUnlock(post);
   button.addEventListener('click', async () => {
     button.disabled = true;
@@ -131,10 +156,14 @@
       location.href = box.dataset.next;
       return;
     } catch (err) {
+      let say = '';
       if (!window.RangoliFaceID.cancelled(err)) {
-        error.textContent = err instanceof DOMException ? "Face ID didn't work. Use the owner password." : err.message;
-        error.hidden = false;
+        say = err instanceof DOMException ? "Face ID didn't work. Use the owner password." : err.message;
+      } else if (!here) {
+        say = "Touch ID was closed, or isn't set up on this laptop. Use the owner password.";
       }
+      error.textContent = say;
+      error.hidden = !say;
     }
     button.disabled = false;
     window.RangoliFaceID.prepareUnlock(post); // ready for the next tap

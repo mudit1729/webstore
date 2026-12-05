@@ -2,6 +2,7 @@
 import io
 import json
 import math
+import time
 
 import pytest
 from PIL import Image as PILImage
@@ -10,6 +11,7 @@ from app import create_app
 from app.blueprints.stock import views
 from app.config import TestingConfig, config_map
 from app.extensions import db
+from app.models.sign_in_failure import SignInFailure
 from app.services.bill_reader import normalise
 
 PASSWORD = "shop-password-for-tests"
@@ -44,14 +46,13 @@ def client(app):
 
 
 @pytest.fixture
-def fresh_limits(monkeypatch):
+def fresh_limits(app, monkeypatch):
     monkeypatch.setattr(views.time, "sleep", lambda seconds: None)
 
     def clear():
-        with views._failures_lock:
-            views._failures.clear()
-            for scope in views._total_failures:
-                views._total_failures[scope] = []
+        with app.app_context():
+            SignInFailure.query.delete()
+            db.session.commit()
 
     clear()
     yield
@@ -212,14 +213,21 @@ def test_shop_limit_cannot_be_dodged_with_new_addresses(client, fresh_limits):
     assert b"Too many wrong tries" in response.data
 
 
-def test_total_survives_the_memory_clear_and_owner_is_separate(client, fresh_limits):
+def test_every_server_process_counts_the_same_tries_and_owner_is_separate(app, client, fresh_limits):
+    """The site runs two server processes. Wrong tries wait in the database, so
+    the ones another process saw count here too, and old ones are cleared."""
     login(client)
-    for i in range(30):
-        views._record_failure(f"10.2.0.{i}")
-    with views._failures_lock:
-        views._failures.update({f"x{i}": [] for i in range(6000)})
-    views._record_failure("10.2.1.1")  # triggers the 5,000-entry clear
-    assert views._locked("10.3.0.1")
+    now = time.time()
+    with app.app_context():
+        db.session.add_all([SignInFailure(scope="shop", who=views._who(f"10.2.0.{i}"), at=now) for i in range(30)])
+        db.session.add(SignInFailure(scope="shop", who=views._who("10.2.9.9"), at=now - views.LOCK_SECONDS - 1))
+        db.session.commit()
+        assert views._locked("10.3.0.1")  # 30 from anyone shut the shop sign-in
+        assert not views._locked("owner:10.3.0.1")
+        views._record_failure("10.2.1.1")  # and the one from over 15 minutes ago goes
+        assert SignInFailure.query.count() == 31
+        assert all("." not in row.who for row in SignInFailure.query)  # only hashes, no addresses
+    assert _shop_try(client, PASSWORD, "10.3.0.1").status_code == 429
     # the owner unlock has its own total
     response = client.post("/team/api/owner/unlock", json={"password": OWNER}, headers=HEADERS,
                            environ_overrides={"REMOTE_ADDR": "10.3.0.2"})

@@ -53,6 +53,12 @@ class Config:
     # Optional: the bill reader uses gemini-4-hydrogen unless this names another model.
     GEMINI_BILL_MODEL = os.environ.get("GEMINI_BILL_MODEL", "")
     PERMANENT_SESSION_LIFETIME = timedelta(days=120)
+    # Send the session cookie back only when it changed. Sending it with every
+    # answer let a sync already on its way put back an older cookie, locking
+    # Master again right after it was unlocked. The stock app changes it once a
+    # day instead (views._keep_signed_in), so the 120 days still run from the
+    # last day it was used.
+    SESSION_REFRESH_EACH_REQUEST = False
 
     # Security / request hardening
     SESSION_COOKIE_HTTPONLY = True

@@ -21,7 +21,7 @@ import time
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
-from flask import current_app
+from flask import current_app, request
 from sqlalchemy.exc import IntegrityError
 from webauthn import (
     generate_authentication_options,
@@ -71,6 +71,18 @@ def relying_party() -> tuple[str, list[str]]:
     port = f":{url.port}" if url.port else ""
     origins = [f"{url.scheme}://{name}{port}" for name in (host, rp_id, "www." + rp_id)]
     return rp_id, list(dict.fromkeys(origins))
+
+
+def _check_site() -> None:
+    """Face ID only works on the site APP_URL names. Anywhere else (the
+    Railway address, or APP_URL not set to the site) the browser would refuse
+    with no reason given, so say why first. The Host header only picks this
+    message; what is accepted still comes from APP_URL alone."""
+    rp_id, _ = relying_party()
+    host = (urlsplit(request.host_url).hostname or "").lower()
+    if host != rp_id and not host.endswith("." + rp_id):
+        raise StockError(f"Face ID works only at {rp_id}. Open Master there, or set APP_URL on the "
+                         "server to this site's address.")
 
 
 def _user_handle() -> bytes:
@@ -177,6 +189,7 @@ def _transports(credential) -> str:
 # `unlock_id` is this device's Master unlock (session["stock_owner_id"]): the
 # setup challenge only works inside the unlock that typed the password for it.
 def setup_options(fingerprint: str, unlock_id: str) -> dict:
+    _check_site()
     rp_id, _ = relying_party()
     options = generate_registration_options(
         rp_id=rp_id,
@@ -230,10 +243,9 @@ def save_passkey(fingerprint: str, credential, user_agent: str, unlock_id: str) 
 
 
 def remove_passkey(passkey_id: int) -> None:
-    passkey = db.session.get(OwnerPasskey, passkey_id)
-    if passkey is None:
-        raise StockError("That Face ID is already removed.")
-    db.session.delete(passkey)
+    """Already removed (say from another phone) is fine too: the list that
+    comes back shows how things stand."""
+    OwnerPasskey.query.filter_by(id=passkey_id).delete(synchronize_session=False)
     db.session.commit()
 
 
@@ -242,6 +254,7 @@ def unlock_options(fingerprint: str) -> dict:
     passkeys = valid_passkeys(fingerprint)
     if not passkeys:
         raise StockError("Face ID is not set up for Master. Use the owner password.")
+    _check_site()
     rp_id, _ = relying_party()
     options = generate_authentication_options(
         rp_id=rp_id,

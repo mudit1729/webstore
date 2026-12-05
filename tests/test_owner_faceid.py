@@ -24,7 +24,9 @@ from app.config import TestingConfig, config_map
 from app.extensions import db
 from app.models.passkey import OwnerPasskey
 from app.models.settings import Settings
+from app.models.sign_in_failure import SignInFailure
 from app.services import owner_passkeys as passkeys
+from app.services.stock_service import StockError
 
 PASSWORD = "shop-password-for-faceid-tests"
 OWNER = "owner-password-for-faceid-tests"
@@ -57,11 +59,8 @@ def fresh(app, monkeypatch):
     monkeypatch.setattr(views.time, "sleep", lambda seconds: None)
 
     def clear():
-        with views._failures_lock:
-            views._failures.clear()
-            for scope in views._total_failures:
-                views._total_failures[scope] = []
         with app.app_context():
+            SignInFailure.query.delete()
             OwnerPasskey.query.delete()
             Settings.query.filter(Settings.key.startswith(passkeys.CHALLENGES)).delete(synchronize_session=False)
             db.session.commit()
@@ -145,8 +144,10 @@ def faceid(client, key, **get):
     return client.post("/team/api/owner/faceid", json={"credential": key.get(options.json, **get)}, headers=HEADERS)
 
 
-def owner_tries():
-    return len(views._failures.get("owner:127.0.0.1", []))
+def owner_tries(app):
+    """Wrong owner tries from the test client's address (a password or Face ID)."""
+    with app.app_context():
+        return SignInFailure.query.filter_by(who=views._who("owner:127.0.0.1")).count()
 
 
 def stored(app, key):
@@ -210,6 +211,33 @@ def test_the_site_name_comes_from_app_url_only(app, monkeypatch, app_url, rp_id,
         assert passkeys.relying_party() == (rp_id, origins)
 
 
+@pytest.mark.parametrize("host, works", [
+    ("www.rangoli-boutique.com", True), ("rangoli-boutique.com", True), ("WWW.Rangoli-Boutique.com", True),
+    ("rangoli-production.up.railway.app", False), ("evil-rangoli-boutique.com", False), ("localhost", False),
+])
+def test_faceid_says_plainly_when_this_is_not_the_site(app, monkeypatch, host, works):
+    """Opened at another address (the Railway one), or with APP_URL not set to
+    the site, the browser would refuse Face ID with no reason; say why first."""
+    monkeypatch.setitem(app.config, "APP_URL", "https://www.rangoli-boutique.com")
+    with app.test_request_context("/", base_url=f"https://{host}"):
+        if works:
+            passkeys._check_site()
+        else:
+            with pytest.raises(StockError, match="^Face ID works only at rangoli-boutique.com. Open Master there"):
+                passkeys._check_site()
+
+
+def test_the_wrong_site_message_reaches_the_lock_screen_and_setup(app, monkeypatch):
+    client = signed_in(app)
+    unlock(client)
+    set_up(client)
+    monkeypatch.setitem(app.config, "APP_URL", "https://www.rangoli-boutique.com")  # the tests run at localhost
+    for path, body in (("/team/api/owner/faceid/options", {}), ("/team/api/owner/passkeys/options", {"password": OWNER})):
+        refused = client.post(path, json=body, headers=HEADERS)
+        assert refused.status_code == 400 and refused.json["error"].startswith("Face ID works only at rangoli-boutique.com."), path
+    assert waiting(app, passkeys.UNLOCK) == waiting(app, passkeys.SETUP) == 0 and owner_tries(app) == 0
+
+
 # ── setting Face ID up needs Master open ───────────────────────────────
 def test_setting_up_listing_and_removing_need_master_unlocked(app):
     client = signed_in(app)
@@ -238,7 +266,7 @@ def test_setting_up_needs_the_owner_password_again(app):
         refused = client.post("/team/api/owner/passkeys/options", json=sent, headers=HEADERS)
         assert refused.status_code == 400 and refused.json["error"] == "That is not the owner password.", sent
         assert refused.json["owner"]["unlocked"] is True  # Master stays open
-    assert owner_tries() == 3  # wrong tries, like at the lock
+    assert owner_tries(app) == 3  # wrong tries, like at the lock
     assert waiting(app, passkeys.SETUP) == 0  # so step 2 can't happen
     sneaky = client.post("/team/api/owner/passkeys", json={"credential": SoftPasskey().create({"challenge": "AAAA"})},
                          headers=HEADERS)
@@ -308,7 +336,7 @@ def test_set_up_then_unlock_with_a_real_passkey(app):
     key.count = 3
     replay = faceid(client, key)
     assert replay.status_code == 400 and replay.json["error"] == FAILED
-    assert stored(app, key).sign_count == 7 and owner_tries() == 1
+    assert stored(app, key).sign_count == 7 and owner_tries(app) == 1
 
 
 def test_the_real_checks_refuse_a_wrong_site_a_wrong_key_and_no_face(app):
@@ -327,7 +355,7 @@ def test_the_real_checks_refuse_a_wrong_site_a_wrong_key_and_no_face(app):
 
     # Present but not verified (no Face ID, only a tap): refused, Face ID is required.
     assert faceid(client, key, flags=0x01).json["error"] == FAILED
-    assert owner_tries() == 3
+    assert owner_tries(app) == 3
     assert client.get("/team/api/master").status_code == 403
 
     # And a setup that isn't from this site is refused too.
@@ -385,7 +413,7 @@ def test_a_replayed_faceid_answer_cannot_reopen_a_locked_master(app):
     replay = client.post("/team/api/owner/faceid", json=answer, headers=HEADERS)
     assert replay.status_code == 400 and replay.json["error"] == FAILED and replay.json["owner"]["unlocked"] is False
     assert client.get("/team/api/master").status_code == 403
-    assert owner_tries() == 1
+    assert owner_tries(app) == 1
 
 
 # ── challenges ─────────────────────────────────────────────────────────
@@ -406,7 +434,7 @@ def test_challenges_are_used_once_and_last_five_minutes(app):
     lock(client)
     again = client.post("/team/api/owner/faceid", json=answer, headers=HEADERS)
     assert again.status_code == 400 and again.json["error"] == FAILED
-    assert owner_tries() == 1
+    assert owner_tries(app) == 1
 
     # Several wait at once (a tap while the lock screen's own request is still
     # on its way), and each works once, whichever answer comes first.
@@ -423,7 +451,7 @@ def test_challenges_are_used_once_and_last_five_minutes(app):
     late = client.post("/team/api/owner/faceid", json={"credential": key.get(challenge)}, headers=HEADERS)
     assert late.status_code == 400 and late.json["error"] == TOO_LONG
     assert not is_waiting(app, passkeys.UNLOCK, challenge)
-    assert owner_tries() == 1
+    assert owner_tries(app) == 1
 
     # Over an hour old: cleared away when the next one is handed out.
     stale = client.post("/team/api/owner/faceid/options", headers=HEADERS).json
@@ -449,7 +477,7 @@ def test_challenges_are_used_once_and_last_five_minutes(app):
     assert late.status_code == 400 and late.json["error"] == SETUP_TOO_LONG
     nothing = client.post("/team/api/owner/passkeys", json={"credential": SoftPasskey().create(setup)}, headers=HEADERS)
     assert nothing.json["error"] == SETUP_TOO_LONG
-    assert owner_tries() == 1
+    assert owner_tries(app) == 1
 
 
 def test_a_cookie_sent_back_by_another_request_keeps_the_challenge(app):
@@ -471,7 +499,7 @@ def test_a_cookie_sent_back_by_another_request_keeps_the_challenge(app):
     client.set_cookie("session", before)
     opened = client.post("/team/api/owner/faceid", json={"credential": key.get(challenge)}, headers=HEADERS)
     assert opened.status_code == 200 and opened.json["unlocked"] is True
-    assert owner_tries() == 0
+    assert owner_tries(app) == 0
 
 
 def test_a_setup_challenge_belongs_to_the_unlock_that_asked(app):
@@ -525,7 +553,7 @@ def test_an_unknown_passkey_is_refused_and_counts(app, monkeypatch, spoil):
     options = client.post("/team/api/owner/faceid/options", headers=HEADERS).json
     refused = client.post("/team/api/owner/faceid", json={"credential": spoil(key.get(options))}, headers=HEADERS)
     assert refused.status_code == 400 and refused.json["error"] == FAILED
-    assert owner_tries() == 1
+    assert owner_tries(app) == 1
 
 
 def test_wrong_faceid_tries_lock_both_ways_in(app, monkeypatch):
@@ -538,7 +566,7 @@ def test_wrong_faceid_tries_lock_both_ways_in(app, monkeypatch):
         wrong = faceid(client, key)
         assert wrong.status_code == 400 and wrong.json == {"error": FAILED, "owner": wrong.json["owner"]}
         assert "library" not in wrong.text
-    assert owner_tries() == views.LOCK_AFTER
+    assert owner_tries(app) == views.LOCK_AFTER
 
     # Locked out: Face ID can't even start, its answer isn't looked at, and the password waits too.
     shut = client.post("/team/api/owner/faceid/options", headers=HEADERS)
@@ -546,7 +574,7 @@ def test_wrong_faceid_tries_lock_both_ways_in(app, monkeypatch):
     assert client.post("/team/api/owner/faceid", json={"credential": key.get({"challenge": "x"})},
                        headers=HEADERS).status_code == 429
     assert client.post("/team/api/owner/unlock", json={"password": OWNER}, headers=HEADERS).status_code == 429
-    assert owner_tries() == views.LOCK_AFTER
+    assert owner_tries(app) == views.LOCK_AFTER
 
 
 def test_wrong_passwords_lock_faceid_too(app):
@@ -606,7 +634,7 @@ def test_faceid_waits_for_a_proper_owner_password(app, monkeypatch, owner_passwo
     for path, body in (("/team/api/owner/faceid/options", {}), ("/team/api/owner/faceid", {"credential": key.get(options)})):
         refused = client.post(path, json=body, headers=HEADERS)
         assert refused.status_code == 409 and refused.json["error"] == message, path
-    assert owner_tries() == 0
+    assert owner_tries(app) == 0
 
 
 # ── the list, names and removing ───────────────────────────────────────
@@ -631,8 +659,9 @@ def test_list_names_and_remove(app):
 
     left = client.delete(f"/team/api/owner/passkeys/{phone.row['id']}", headers=HEADERS)
     assert left.status_code == 200 and [k["name"] for k in left.json["passkeys"]] == ["iPhone 2", "Mac", "Phone or laptop"]
+    # Removed already (say from the other phone): fine, and the list shows how things stand.
     gone = client.delete(f"/team/api/owner/passkeys/{phone.row['id']}", headers=HEADERS)
-    assert gone.status_code == 400 and gone.json["error"] == "That Face ID is already removed."
+    assert gone.status_code == 200 and gone.json == left.json
     assert client.delete("/team/api/owner/passkeys/99999999999999999999", headers=HEADERS).status_code in (400, 404)
     for key in (second_phone, mac, other):
         client.delete(f"/team/api/owner/passkeys/{key.row['id']}", headers=HEADERS)

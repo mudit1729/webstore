@@ -1,5 +1,6 @@
 """Tests for Rangoli Stock: bills → pieces, sales, moves, counts, shows, tags."""
 import io
+import time
 from datetime import date
 
 import pytest
@@ -599,6 +600,35 @@ def test_a_stale_cookie_cannot_undo_a_lock(app):
 
     unlock(client)  # the password still opens it again
     assert client.get("/team/api/master").status_code == 200
+
+
+def test_answers_that_change_nothing_send_no_cookie(app):
+    """A sync that left before Master was unlocked must not put back the
+    locked cookie: only answers that change the session send it."""
+    client = app.test_client()
+    login(client)
+    for path in ("/team/api/home", "/team/api/owner", "/team"):
+        response = client.get(path)
+        assert response.status_code == 200 and "Set-Cookie" not in response.headers, path
+    unlock(client)
+    # Using Master keeps it open (that changes the session); a background refresh doesn't.
+    assert "Set-Cookie" in client.get("/team/api/master").headers
+    assert "Set-Cookie" not in client.get("/team/api/master", headers={"X-Stock-Background": "1"}).headers
+
+
+def test_the_sign_in_is_renewed_once_a_day(app):
+    """With the cookie only sent on a change, the 120 days would run from the
+    sign-in. A new day changes the session once, so they run from the last use."""
+    client = app.test_client()
+    login(client)
+    for path in ("/team/api/home", "/team"):  # the app's API and its pages
+        with client.session_transaction() as sess:
+            sess["stock_day"] -= 1  # yesterday
+        renewed = client.get(path)
+        assert "Set-Cookie" in renewed.headers and "Expires=" in renewed.headers["Set-Cookie"], path
+        with client.session_transaction() as sess:
+            assert sess["stock_day"] == int(time.time() // 86400)
+        assert "Set-Cookie" not in client.get(path).headers, path  # once a day
 
 
 def test_counts_and_moves_need_the_owner(app):
