@@ -40,6 +40,8 @@
   };
   const clock = () => new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit' });
   const STATUS = { IN_STOCK: 'In stock', SOLD: 'Sold', MISSING: 'Missing', RETURNED: 'Returned' };
+  // Master's lock screen; unlocking comes back to the tab open now.
+  const lockScreen = () => '/master/unlock?next=' + encodeURIComponent('/master/dashboard' + location.hash);
 
   // background: a refresh nobody asked for, which doesn't keep Master unlocked.
   // method: only for DELETE; otherwise a body means POST.
@@ -60,7 +62,7 @@
       throw new Error('Signed out');
     }
     if (res.status === 403) {
-      location.href = '/master/unlock?next=' + encodeURIComponent('/master/dashboard' + location.hash);
+      location.href = lockScreen();
       throw new Error('Master is locked');
     }
     const data = await res.json().catch(() => ({}));
@@ -1147,9 +1149,10 @@
     if (document.visibilityState === 'visible' && current === 'website' && siteData[siteDays]) loadWebsite(true);
   });
 
+  // Lock stays in Master (Team is the shop's own app).
   document.getElementById('lock').addEventListener('click', async () => {
     try { await api('/team/api/owner/lock', {}); } catch (e) { /* locked either way */ }
-    location.href = '/team';
+    location.href = lockScreen();
   });
 
   route();
