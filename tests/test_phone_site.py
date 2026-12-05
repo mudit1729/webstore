@@ -105,7 +105,7 @@ def test_phone_data_has_each_published_design_newest_first(app):
         {"key": "sets", "label": "Sets", "count": 1, "img": "/img/2"},
         {"key": "other", "label": "More pieces", "count": 1, "img": "/img/6"},
     ]
-    assert data["instagram"] == "https://www.instagram.com/rang_b2009/"
+    assert data["instagram"] == "https://www.instagram.com/rangoli.poonam/"
     assert data["whatsapp"].startswith("https://wa.me/919876543210?text=Hi%20Poonam")
     assert re.search(r'<script src="/static/js/phone\.js\?v=[0-9a-f]{10}" defer>', page)
     assert re.search(r'href="/static/css/phone\.css\?v=[0-9a-f]{10}" media="\(max-width: 767px\)"', page)

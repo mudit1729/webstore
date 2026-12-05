@@ -17,7 +17,7 @@ from app.extensions import db
 from app.models.image import Image
 from app.models.product import Product
 
-INSTAGRAM_URL = "https://www.instagram.com/rang_b2009/"
+INSTAGRAM_URL = "https://www.instagram.com/rangoli.poonam/"
 PHONE_LIMIT = 300  # designs the phone viewer loads at once
 NEW_COUNT = 3  # the newest designs carry a "New" badge
 
