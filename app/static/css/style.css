@@ -188,6 +188,43 @@ button { font-family: inherit; cursor: pointer; }
     font-size: 1.05rem;
 }
 
+/* --- Kinds: Everything · Kurtis · Suits … (each has its own page) --- */
+.kind-nav {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.5rem;
+    margin: -0.75rem 0 2rem;
+}
+
+.kind-link {
+    padding: 0.35rem 0.9rem;
+    border: 1px solid var(--sand);
+    border-radius: 999px;
+    font-size: 0.78rem;
+    letter-spacing: 0.04em;
+    color: var(--earth);
+    background: var(--white);
+    transition: border-color 0.2s, color 0.2s;
+}
+
+.kind-link:hover { border-color: var(--gold); color: var(--burgundy); }
+
+.kind-link[aria-current="page"] {
+    background: var(--burgundy);
+    border-color: var(--burgundy);
+    color: var(--white);
+}
+
+.kind-about {
+    max-width: 36rem;
+    margin: 2.5rem auto 0;
+    text-align: center;
+    font-size: 0.85rem;
+    line-height: 1.7;
+    color: var(--taupe);
+}
+
 /* --- Filter Bar --- */
 .filter-bar {
     background: var(--ivory);

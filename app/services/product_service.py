@@ -120,7 +120,12 @@ _KIND_WORDS = [(key, re.compile(r"\b(?:" + "|".join(map(re.escape, words)) + r")
 
 def product_kind(product) -> str:
     """The key of the kind a shopper would look for this design under."""
-    text = " ".join([*(product.categories or []), product.title or ""]).lower()
+    return kind_of_words(" ".join([*(product.categories or []), product.title or ""]))
+
+
+def kind_of_words(text: str) -> str:
+    """The kind some words name ("silk saree" is a saree), else "other"."""
+    text = (text or "").lower()
     for key, pattern in _KIND_WORDS:
         if pattern.search(text):
             return key

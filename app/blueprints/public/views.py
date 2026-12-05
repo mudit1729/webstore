@@ -7,9 +7,10 @@ from urllib.parse import quote
 from flask import render_template, request, abort, make_response, current_app, url_for
 from sqlalchemy.orm import undefer
 
-from app.blueprints.public import public_bp
+from app.blueprints.public import public_bp, seo
+from app.blueprints.public.seo import INSTAGRAM_URL, KIND_LABELS
 from app.services.product_service import (
-    KINDS, OTHER_KIND, get_published_products, get_product_by_dress_id, product_kind,
+    KINDS, OTHER_KIND, get_published_products, get_product_by_dress_id, kind_of_words, product_kind,
 )
 from app.models.settings import Settings
 from app.services import site_stats
@@ -17,7 +18,6 @@ from app.extensions import db
 from app.models.image import Image
 from app.models.product import Product
 
-INSTAGRAM_URL = "https://www.instagram.com/rangoli.poonam/"
 PHONE_LIMIT = 300  # designs the phone viewer loads at once
 NEW_COUNT = 3  # the newest designs carry a "New" badge
 
@@ -44,17 +44,24 @@ def _app_url() -> str:
     return current_app.config.get("APP_URL", "").rstrip("/") or request.host_url.rstrip("/")
 
 
-def phone_catalog(usd_rate, whatsapp_number) -> dict:
-    """Everything the phone viewer shows: each design once, newest first, and
-    the kinds a shopper can pick from (only kinds that have designs)."""
+def _on_sale(limit=PHONE_LIMIT):
+    """Designs on sale, newest first, with their sizes and photos."""
     products = (
         Product.query.filter_by(status="PUBLISHED")
         .options(db.selectinload(Product.variants))
         .order_by(Product.created_at.desc())
-        .limit(PHONE_LIMIT)
+        .limit(limit)
         .all()
     )
     Product.preload_photos(products)
+    return products
+
+
+def phone_catalog(usd_rate, whatsapp_number, products=None) -> dict:
+    """Everything the phone viewer shows: each design once, newest first, and
+    the kinds a shopper can pick from (only kinds that have designs)."""
+    if products is None:
+        products = _on_sale()
     app_url = _app_url()
     items = []
     for index, product in enumerate(products):
@@ -109,6 +116,7 @@ def catalog():
     usd_rate = Settings.get_usd_rate()
     instagram_posts = Settings.get_instagram_posts()
     whatsapp_number = Settings.get_whatsapp_number()
+    phone = phone_catalog(usd_rate, whatsapp_number)
 
     return render_template(
         "catalog.html",
@@ -117,8 +125,64 @@ def catalog():
         usd_rate=usd_rate,
         instagram_posts=instagram_posts,
         whatsapp_number=whatsapp_number,
-        phone=phone_catalog(usd_rate, whatsapp_number),
+        phone=phone,
+        kinds=_kind_links(phone),
+        seo=seo.home_meta(_app_url(), pagination.page, pagination.items, whatsapp_number),
     )
+
+
+def _kind_links(phone) -> list:
+    """The kinds that have their own page (/kurtis …) and designs to show."""
+    return [kind for kind in phone["kinds"] if kind["key"] in KIND_LABELS]
+
+
+@public_bp.route("/<any(" + ", ".join(KIND_LABELS) + "):kind>")
+def kind_page(kind):
+    """One kind's designs (/kurtis, /sarees …): a page someone searching for
+    "kurtis in Hyderabad" can land on. On a phone it opens on that kind's cards."""
+    site_stats.record_page()
+    Settings.preload()
+    usd_rate = Settings.get_usd_rate()
+    whatsapp_number = Settings.get_whatsapp_number()
+    products = _on_sale()
+    phone = phone_catalog(usd_rate, whatsapp_number, products)
+    phone["start"] = kind
+    mine = [product for product in products if product_kind(product) == kind]
+
+    return render_template(
+        "catalog.html",
+        products=mine,
+        pagination=None,
+        usd_rate=usd_rate,
+        instagram_posts=[],
+        whatsapp_number=whatsapp_number,
+        phone=phone,
+        kinds=_kind_links(phone),
+        kind={"key": kind, "label": KIND_LABELS[kind]},
+        seo=seo.kind_meta(_app_url(), kind, mine),
+    )
+
+
+@public_bp.route("/robots.txt")
+def robots_txt():
+    response = make_response(seo.robots_txt(_app_url()))
+    response.headers["Content-Type"] = "text/plain; charset=utf-8"
+    return response
+
+
+@public_bp.route("/sitemap.xml")
+def sitemap_xml():
+    """Every page Google should know about, built fresh from what is on sale."""
+    products = (
+        Product.query.filter_by(status="PUBLISHED")
+        .order_by(Product.created_at.desc())
+        .all()
+    )
+    Product.preload_photos(products)
+    response = make_response(seo.sitemap_xml(_app_url(), products))
+    response.headers["Content-Type"] = "application/xml; charset=utf-8"
+    response.headers["Cache-Control"] = "public, max-age=3600"
+    return response
 
 
 @public_bp.route("/d/<dress_id>")
@@ -145,6 +209,7 @@ def product_detail(dress_id):
         page_url=page_url,
     )
 
+    kind = product_kind(product)
     return render_template(
         "product.html",
         product=product,
@@ -152,6 +217,10 @@ def product_detail(dress_id):
         whatsapp_number=whatsapp_number,
         whatsapp_link=whatsapp_link,
         page_url=page_url,
+        kind={"key": kind, "label": KIND_LABELS[kind]} if kind in KIND_LABELS else None,
+        category_links=[(category, kind_of_words(category)) for category in product.categories or []],
+        kind_labels=KIND_LABELS,
+        seo=seo.product_meta(app_url, product, page_url),
     )
 
 

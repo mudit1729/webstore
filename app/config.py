@@ -34,6 +34,9 @@ class Config:
 
     # App
     APP_URL = os.environ.get("APP_URL", "http://localhost:5000")
+    # The code Google Search Console gives for its "HTML tag" check (just the
+    # content="…" part); the site then carries it on every public page.
+    GOOGLE_SITE_VERIFICATION = os.environ.get("GOOGLE_SITE_VERIFICATION", "").strip()
 
     # Remote MCP server (/mcp) for AI agents such as ChatGPT and Gemini.
     # MCP_OWNER_PASSWORD: asked once when an agent connects through OAuth (ChatGPT).

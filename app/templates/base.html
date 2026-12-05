@@ -1,15 +1,34 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en-IN">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{% block title %}Rangoli Boutique{% endblock %}</title>
-    <meta name="description" content="{% block description %}Rangoli Boutique — Curated Indian ethnic wear by Poonam Jain. Sarees, lehengas, suits and more.{% endblock %}">
+    {# Titles, descriptions, preview photo and Google's data come from public/seo.py. #}
+    {% set seo = seo or {} %}
+    {% set page_title = seo.title or 'Rangoli Boutique' %}
+    {% set page_description = seo.description or 'Rangoli Boutique, Hyderabad — Indian ethnic wear curated by Poonam Jain. Kurtis, suits, sarees and more.' %}
+    <title>{{ page_title }}</title>
+    <meta name="description" content="{{ page_description }}">
+    {% if seo.robots %}<meta name="robots" content="{{ seo.robots }}">{% endif %}
+    {% if seo.canonical %}<link rel="canonical" href="{{ seo.canonical }}">{% endif %}
+    {% if config.GOOGLE_SITE_VERIFICATION %}<meta name="google-site-verification" content="{{ config.GOOGLE_SITE_VERIFICATION }}">{% endif %}
 
-    <meta property="og:title" content="{% block og_title %}Rangoli Boutique{% endblock %}">
-    <meta property="og:description" content="{% block og_description %}Curated Indian ethnic wear{% endblock %}">
+    <meta property="og:site_name" content="Rangoli Boutique">
+    <meta property="og:locale" content="en_IN">
     <meta property="og:type" content="website">
-    {% block og_image %}{% endblock %}
+    <meta property="og:title" content="{{ page_title }}">
+    <meta property="og:description" content="{{ page_description }}">
+    {% if seo.canonical %}<meta property="og:url" content="{{ seo.canonical }}">{% endif %}
+    {% if seo.image %}
+    <meta property="og:image" content="{{ seo.image }}">
+    <meta property="og:image:alt" content="{{ seo.image_alt }}">
+    <meta name="twitter:card" content="summary_large_image">
+    {% else %}
+    <meta name="twitter:card" content="summary">
+    {% endif %}
+    {% for item in seo.data or [] %}
+    <script type="application/ld+json">{{ item | tojson }}</script>
+    {% endfor %}
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -53,7 +72,7 @@
                 <span class="divider-line"></span>
             </div>
             <p class="footer-brand">Rangoli Boutique</p>
-            <p class="footer-by">Curated with love by Poonam Jain</p>
+            <p class="footer-by">Curated with love by Poonam Jain &middot; Hyderabad, India</p>
             <div class="footer-social">
                 <a href="https://www.instagram.com/rangoli.poonam/" target="_blank" rel="noopener" class="footer-social-link" aria-label="Instagram" data-track="insta">
                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="20" rx="5" ry="5"/><path d="M16 11.37A4 4 0 1112.63 8 4 4 0 0116 11.37z"/><line x1="17.5" y1="6.5" x2="17.51" y2="6.5"/></svg>

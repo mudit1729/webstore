@@ -1,21 +1,15 @@
 {% extends "base.html" %}
 
-{% block title %}{{ product.dress_id }} — {{ product.title }} | Rangoli Boutique{% endblock %}
-{% block description %}{{ product.title }} — INR {{ "{:,.0f}".format(product.price_inr_display) }}. Curated ethnic wear at Rangoli Boutique.{% endblock %}
-
-{% block og_title %}{{ product.dress_id }} — {{ product.title }}{% endblock %}
-{% block og_description %}INR {{ "{:,.0f}".format(product.price_inr_display) }} (~${{ product.price_usd_display(usd_rate) }} approx){% endblock %}
-{% block og_image %}
-{% set hero = product.ai_image or product.original_image %}
-{% if hero %}<meta property="og:image" content="{{ hero.url }}">{% endif %}
-{% endblock %}
-
 {% block content %}
 <div class="container">
 
     {# Breadcrumb #}
     <nav class="breadcrumb" aria-label="Breadcrumb">
         <a href="/">Collection</a>
+        {% if kind %}
+        <span aria-hidden="true">/</span>
+        <a href="/{{ kind.key }}">{{ kind.label }}</a>
+        {% endif %}
         <span aria-hidden="true">/</span>
         <span>{{ product.dress_id }}</span>
     </nav>
@@ -106,8 +100,12 @@
             {# Tags #}
             {% if product.categories or product.tags %}
             <div class="pdp-tags">
-                {% for cat in product.categories %}
-                <a href="/?category={{ cat }}" class="ptag ptag--cat">{{ cat }}</a>
+                {% for cat, cat_kind in category_links %}
+                {% if cat_kind in kind_labels %}
+                <a href="/{{ cat_kind }}" class="ptag ptag--cat">{{ cat }}</a>
+                {% else %}
+                <span class="ptag ptag--cat">{{ cat }}</span>
+                {% endif %}
                 {% endfor %}
                 {% for tag in product.tags %}
                 <span class="ptag">{{ tag }}</span>

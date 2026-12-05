@@ -5,6 +5,7 @@
  *
  * The address keeps the place (?see=kurtis&view=cards&i=2), so the phone's
  * back button, a reload and a shared link all land where the shopper was.
+ * A kind's own page (/kurtis, D.start) opens straight on that kind's cards.
  */
 (function () {
   'use strict';
@@ -21,6 +22,9 @@
   function pieces(n) { return n + (n === 1 ? ' piece' : ' pieces'); }
 
   var ALL = { key: 'all', label: 'Everything', count: D.items.length };
+  var PAGE_TITLE = document.title; // written for search engines: keep it where it fits
+  // On /kurtis the kind needs no ?see= (a shopper who goes back to the choices is on / instead).
+  function startKind() { return D.start && location.pathname === '/' + D.start ? D.start : null; }
   function kindOf(key) {
     if (key === 'all') return ALL;
     for (var i = 0; i < D.kinds.length; i++) if (D.kinds[i].key === key) return D.kinds[i];
@@ -46,16 +50,20 @@
 
   function readState() {
     var q = new URLSearchParams(location.search);
-    var key = q.get('see');
+    var key = q.get('see') || startKind();
     if (!key || !kindOf(key)) return { v: 'ask' };
     var index = parseInt(q.get('i') || '0', 10) || 0;
     return { v: q.get('view') === 'grid' ? 'grid' : 'cards', k: key, i: Math.max(0, index) };
   }
   function urlOf(st) {
-    if (st.v === 'ask') return location.pathname;
-    var q = new URLSearchParams({ see: st.k, view: st.v });
+    if (st.v === 'ask') return D.start ? '/' : location.pathname;
+    var start = startKind();
+    var q = new URLSearchParams();
+    if (st.k !== start) q.set('see', st.k);
+    if (st.k !== start || st.v !== 'cards') q.set('view', st.v);
     if (st.v === 'cards' && st.i) q.set('i', String(st.i));
-    return location.pathname + '?' + q.toString();
+    var query = q.toString();
+    return location.pathname + (query ? '?' + query : '');
   }
   var current = readState();
   // Steps taken since the choices screen, so the back arrow can return there
@@ -212,12 +220,12 @@
     var st = current;
     if (st.v === 'ask') {
       root.innerHTML = askView();
-      document.title = 'Rangoli Boutique';
+      document.title = D.start ? 'Rangoli Boutique' : PAGE_TITLE;
     } else {
       var kind = kindOf(st.k);
       var list = itemsOf(st.k);
       root.innerHTML = st.v === 'grid' ? gridView(kind, list) : cardsView(kind, list);
-      document.title = kind.label + ' — Rangoli Boutique';
+      document.title = st.k === startKind() ? PAGE_TITLE : kind.label + ' — Rangoli Boutique';
       if (st.v === 'cards') watchTrack(list);
       var chip = root.querySelector('.ph-chip[aria-current]');
       if (chip) chip.scrollIntoView({ inline: 'center', block: 'nearest' });
